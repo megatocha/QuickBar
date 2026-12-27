@@ -1,0 +1,305 @@
+//! Draws every state of the interface into files, to check the design without live windows.
+//!   cargo run --example snapshot -- <folder> [language]
+//!   cargo run --example snapshot -- docs readme          pictures for README files
+
+#[path = "shared/mod.rs"]
+mod shared;
+
+use barkit::gfx::{Canvas, Color, Gfx, Image, Rect};
+use barkit::theme::Theme;
+use quickbar::audio::{App, Device as Output, Form, Sound, Volume};
+use quickbar::bluetooth::{Bluetooth, Device, Kind as DeviceKind, Link};
+use quickbar::lang::Lang;
+use quickbar::media::{Cover, Track};
+use quickbar::network::{Network, Reach};
+use quickbar::settings::{Kind, Settings};
+use quickbar::ui::{self, Action, Flag, Held, Hit, Pointer, Sheet, State};
+use shared::{Picture, save};
+use std::path::Path;
+use std::sync::Arc;
+
+const SCALE: f32 = 2.0;
+
+/// Something that looks like a cover: a sun over the hills.
+fn cover(size: u32) -> Cover {
+    let n = size as usize;
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| std::array::from_fn::<f32, 3, _>(|i| a[i] + (b[i] - a[i]) * t);
+    let mut pixels = Vec::with_capacity(n * n);
+    for y in 0..n {
+        for x in 0..n {
+            let (u, v) = ((x as f32 + 0.5) / n as f32, (y as f32 + 0.5) / n as f32);
+            let mut color = mix([72.0, 40.0, 120.0], [245.0, 120.0, 90.0], v * 1.3);
+            let sun = ((u - 0.62).powi(2) + (v - 0.42).powi(2)).sqrt();
+            color = mix(color, [255.0, 214.0, 140.0], ((0.2 - sun) * n as f32).clamp(0.0, 1.0));
+            for (level, wave, phase, hill) in
+                [(0.62, 0.07, 1.0, [150.0, 60.0, 110.0]), (0.78, 0.06, 3.4, [60.0, 28.0, 78.0])]
+            {
+                let top = level + wave * (u * 7.0 + phase).sin();
+                color = mix(color, hill, ((v - top) * n as f32).clamp(0.0, 1.0));
+            }
+            let [r, g, b] = color.map(|c| c.clamp(0.0, 255.0) as u8);
+            pixels.push([b, g, r, 255]);
+        }
+    }
+    Cover { image: Image { width: n, height: n, pixels }, tint: Color::hex(0xB4506E, 1.0) }
+}
+
+/// An icon of a program: a square with round corners.
+fn icon(gfx: &Gfx, color: u32) -> Option<Image> {
+    let size = ui::icon_pixels(SCALE);
+    let mut c = Canvas::new(gfx, size, size, 1.0).ok()?;
+    let side = size as f32;
+    c.paint(Color(0.0, 0.0, 0.0, 0.0), |c| {
+        c.fill(Rect::new(0.0, 0.0, side, side), side * 0.25, Color::hex(color, 1.0));
+        c.fill(Rect::new(side * 0.3, side * 0.3, side * 0.4, side * 0.4), side * 0.2, Color::hex(0xFFFFFF, 1.0));
+    });
+    let pixels = c.pixels().as_chunks::<4>().0.to_vec();
+    Some(Image { width: size as usize, height: size as usize, pixels })
+}
+
+/// What there is on an imaginary computer.
+struct World {
+    settings: Settings,
+    sound: Sound,
+    track: Option<Track>,
+    position: f64,
+    network: Network,
+    bluetooth: Bluetooth,
+    flags: [f32; Flag::COUNT],
+}
+
+impl World {
+    fn new(gfx: &Gfx) -> Self {
+        let device = |name: &str, form| Output { id: name.into(), name: name.into(), form };
+        let app = |name: &str, level, muted, color| App {
+            path: name.into(),
+            name: name.into(),
+            volume: Volume { level, muted },
+            icon: icon(gfx, color),
+        };
+        let paired = |name: &str, kind, link, battery| Device { address: 0, name: name.into(), kind, link, battery };
+        let mut flags = [0.0; Flag::COUNT];
+        for on in [
+            Flag::Bluetooth,
+            Flag::Network,
+            Flag::Playing,
+            Flag::Player,
+            Flag::Captions,
+            Flag::Keys,
+            Flag::Tray,
+            Flag::Button(Kind::Night),
+        ] {
+            flags[on.index()] = 1.0;
+        }
+        Self {
+            settings: Settings::default(),
+            sound: Sound {
+                outputs: vec![
+                    device("Galaxy Buds2 Pro", Form::Headphones),
+                    device("Speakers", Form::Speakers),
+                    device("DELL U2723QE", Form::Screen),
+                ],
+                inputs: vec![
+                    device("Podcast Microphone", Form::Microphone),
+                    device("Galaxy Buds2 Pro", Form::Microphone),
+                ],
+                output: Some(0),
+                input: Some(0),
+                volume: Some(Volume { level: 64.0, muted: false }),
+                microphone: Some(Volume { level: 80.0, muted: false }),
+                apps: vec![
+                    app("Browser", 100.0, false, 0x3A7BD5),
+                    app("Music", 72.0, false, 0xD5533A),
+                    app("Messenger", 40.0, true, 0x3AB57B),
+                    App { volume: Volume { level: 8.0, muted: false }, ..App::default() },
+                ],
+            },
+            track: Some(Track {
+                app: "Music".into(),
+                title: "Evening Hills".into(),
+                artist: "The Quiet Coast".into(),
+                cover: Some(Arc::new(cover(ui::cover_pixels(SCALE)))),
+                playing: true,
+                previous: true,
+                next: true,
+                length: Some(214.0),
+                seekable: true,
+                players: 1,
+                ..Track::default()
+            }),
+            position: 83.0,
+            network: Network { name: "Home".into(), reach: Reach::Internet, bars: Some(5), wifi: Some(true) },
+            bluetooth: Bluetooth {
+                on: Some(true),
+                devices: vec![
+                    paired("Galaxy Buds2 Pro", DeviceKind::Headphones, Link::On, Some(82)),
+                    paired("Keyboard K3", DeviceKind::Keyboard, Link::On, None),
+                    paired("Xbox Controller", DeviceKind::Gamepad, Link::Off, None),
+                    paired("JBL Flip 6", DeviceKind::Headphones, Link::Busy, None),
+                ],
+            },
+            flags,
+        }
+    }
+
+    fn state(&self) -> State<'_> {
+        State {
+            settings: &self.settings,
+            sound: &self.sound,
+            track: self.track.as_ref(),
+            position: self.position,
+            network: &self.network,
+            bluetooth: &self.bluetooth,
+            level: self.sound.volume.map_or(0.0, |v| v.level),
+            microphone: self.sound.microphone.map_or(0.0, |v| v.level),
+            on: &self.flags,
+            held: Held::default(),
+            carried: None,
+        }
+    }
+}
+
+type Draw<'a> = &'a dyn Fn(&mut Canvas, Sheet) -> Vec<Hit>;
+
+fn page(gfx: &Gfx, theme: &Theme, blur: u32, lang: Lang, height: f32, pointer: Pointer, draw: Draw) -> Canvas {
+    // The color on the screen once the sheet lies on the blurred background.
+    let sheet = theme.sheet;
+    let back = Color::hex(blur, 1.0).mix(Color(sheet.0, sheet.1, sheet.2, 1.0), sheet.3);
+    let size = |v: f32| (v * SCALE).round() as i32;
+    let height = height.min(ui::TALLEST);
+    let mut c = Canvas::new(gfx, size(ui::WIDTH), size(height), SCALE).unwrap();
+    c.paint(back, |c| drop(draw(c, Sheet { theme, lang, pointer, height, scroll: 0.0 })));
+    c
+}
+
+fn main() -> windows::core::Result<()> {
+    let dir = std::env::args().nth(1).unwrap_or(".".into());
+    if std::env::args().nth(2).as_deref() == Some("readme") {
+        return ["en", "ru"].into_iter().try_for_each(|tag| readme(&dir, Lang::find(tag).unwrap()));
+    }
+    let lang = std::env::args().nth(2).map_or(Lang::ENGLISH, |tag| Lang::find(&tag).expect("a language from src/lang"));
+    let gfx = Gfx::new(lang.tag)?;
+    let contrast = Theme::contrast(
+        Color::hex(0x000000, 1.0),
+        Color::hex(0xFFFFFF, 1.0),
+        Color::hex(0x1AEBFF, 1.0),
+        Color::hex(0x000000, 1.0),
+        Color::hex(0xFFFF00, 1.0),
+    );
+    let whole = World::new(&gfx);
+    let with = |change: &dyn Fn(&mut World)| {
+        let mut world = World::new(&gfx);
+        change(&mut world);
+        world
+    };
+    let bare = with(&|w| {
+        w.track = None;
+        w.settings.captions = false;
+        w.settings.accent = true;
+        w.flags = [0.0; Flag::COUNT];
+        w.network = Network::default();
+        w.bluetooth.on = Some(false);
+        w.sound.volume = Some(Volume { level: 0.0, muted: false });
+    });
+    let full = with(&|w| {
+        w.settings.buttons = Kind::ALL.to_vec();
+        w.settings.microphone = true;
+        w.flags = [1.0; Flag::COUNT];
+        w.sound.volume = Some(Volume { level: 100.0, muted: true });
+        w.network = Network { name: "Ethernet 2".into(), reach: Reach::Local, bars: None, wifi: None };
+        let track = w.track.as_mut().unwrap();
+        track.title = "A very long name of a track that nobody has enough room for".into();
+        (track.cover, track.length, track.players, track.playing) = (None, None, 2, false);
+    });
+    let few = with(&|w| {
+        w.settings.buttons = vec![Kind::Dark, Kind::Capture, Kind::Awake];
+        w.sound.volume = None;
+        w.bluetooth = Bluetooth::default();
+        w.track.as_mut().unwrap().artist = String::new();
+    });
+
+    for (suffix, theme, blur) in [
+        ("light", Theme::new(false, None), 0xE0E0E0),
+        ("dark", Theme::new(true, None), 0x2C2C2C),
+        ("contrast", contrast, 0x000000),
+    ] {
+        let none = Pointer::default();
+        let draw = |height, pointer, f: Draw| page(&gfx, &theme, blur, lang, height, pointer, f);
+        let mut all: Vec<(String, Canvas)> = Vec::new();
+        for (name, world) in [("main", &whole), ("bare", &bare), ("full", &full), ("few", &few)] {
+            let s = world.state();
+            all.push((name.into(), draw(ui::main_height(&s), none, &|c, sheet| ui::main_page(c, sheet, &s))));
+        }
+        let s = whole.state();
+        all.push(("peek".into(), draw(ui::PEEK, none, &|c, sheet| ui::peek_page(c, sheet, &s))));
+        let held = State { held: Held { action: Some(Action::Level), grip: 1.0, pull: 0.8 }, level: 100.0, ..s };
+        all.push(("pulled".into(), draw(ui::PEEK, none, &|c, sheet| ui::peek_page(c, sheet, &held))));
+        let focus = Pointer { hover: Some(Action::Networks), pressed: false, focus: Some(Action::Mute) };
+        all.push(("focus".into(), draw(ui::main_height(&s), focus, &|c, sheet| ui::main_page(c, sheet, &s))));
+        all.push(("sound".into(), draw(ui::sound_height(&s), none, &|c, sheet| ui::sound_page(c, sheet, &s))));
+        all.push(("devices".into(), draw(ui::devices_height(&s), none, &|c, sheet| ui::devices_page(c, sheet, &s))));
+        all.push(("settings".into(), draw(ui::SETTINGS_HEIGHT, none, &|c, sheet| ui::settings_page(c, sheet, &s))));
+        let height = ui::buttons_page_height(s.settings);
+        let carried = State { carried: Some((Kind::Night, (190.0, 118.0))), ..s };
+        all.push(("buttons".into(), draw(height, none, &|c, sheet| ui::buttons_page(c, sheet, &carried))));
+        all.push((
+            "languages".into(),
+            draw(ui::languages_height(), none, &|c, sheet| ui::languages_page(c, sheet, &s)),
+        ));
+        all.iter().for_each(|(name, c)| save(c, &dir, &format!("{name}-{suffix}")));
+
+        // All of them on one sheet, to look at once.
+        let (gap, columns) = (24, 4);
+        let width = (ui::WIDTH * SCALE) as usize + gap;
+        let mut tops = vec![gap; columns];
+        let places: Vec<_> = all
+            .iter()
+            .map(|(_, c)| {
+                let column = (0..columns).min_by_key(|i| tops[*i]).unwrap();
+                let place = (gap + column * width, tops[column]);
+                tops[column] += c.height as usize + gap;
+                place
+            })
+            .collect();
+        let back = if theme.dark { [0x10, 0x10, 0x10, 255] } else { [0xB8, 0xB0, 0xA8, 255] };
+        let (w, h) = (gap + columns * width, *tops.iter().max().unwrap());
+        let mut sheet = Picture { width: w, height: h, pixels: vec![back; w * h] };
+        all.iter().zip(places).for_each(|((_, c), (x, y))| sheet.place(&Picture::from(c), x, y));
+        sheet.save(&Path::new(&dir).join(format!("all-{suffix}.png")))?;
+    }
+    Ok(())
+}
+
+/// The window, the sound and the choice of buttons, side by side with round corners.
+fn readme(dir: &str, lang: Lang) -> windows::core::Result<()> {
+    const GAP: f32 = 20.0;
+    const RADIUS: f32 = 8.0;
+    let gfx = Gfx::new(lang.tag)?;
+    let world = World::new(&gfx);
+    let s = world.state();
+    for (suffix, theme, blur) in
+        [("light", Theme::new(false, None), 0xE0E0E0), ("dark", Theme::new(true, None), 0x2C2C2C)]
+    {
+        let none = Pointer::default();
+        let draw = |height, f: Draw| page(&gfx, &theme, blur, lang, height, none, f);
+        let pages = [
+            draw(ui::main_height(&s), &|c, sheet| ui::main_page(c, sheet, &s)),
+            draw(ui::sound_height(&s), &|c, sheet| ui::sound_page(c, sheet, &s)),
+            draw(ui::buttons_page_height(s.settings), &|c, sheet| ui::buttons_page(c, sheet, &s)),
+        ];
+        let gap = (GAP * SCALE) as usize;
+        let (wide, tall) = (pages[0].width as usize, pages.iter().map(|c| c.height).max().unwrap_or(0) as usize);
+        let width = pages.len() * wide + (pages.len() - 1) * gap;
+        let mut out = Picture { width, height: tall, pixels: vec![[0; 4]; width * tall] };
+        for (i, c) in pages.iter().enumerate() {
+            let mut mask = Canvas::new(&gfx, c.width, c.height, SCALE)?;
+            let r = Rect::new(0.0, 0.0, c.width as f32 / SCALE, c.height as f32 / SCALE);
+            mask.paint(Color(0.0, 0.0, 0.0, 0.0), |m| m.fill(r, RADIUS, Color::hex(0xFFFFFF, 1.0)));
+            let mut picture = Picture::from(c);
+            picture.cut_out(&mask);
+            out.place(&picture, i * (wide + gap), tall - c.height as usize);
+        }
+        out.save(&Path::new(dir).join(format!("windows-{}-{suffix}.png", lang.tag)))?;
+    }
+    Ok(())
+}

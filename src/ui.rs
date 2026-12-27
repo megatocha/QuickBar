@@ -1,0 +1,1208 @@
+//! What everything looks like. Draws on a canvas and returns clickable areas, knows nothing about windows.
+
+use crate::audio::{self, Form, Sound};
+use crate::bluetooth::{Bluetooth, Kind as DeviceKind, Link};
+use crate::lang::{Lang, fill};
+use crate::media::Track;
+use crate::network::{Network, Reach};
+use crate::settings::{Kind, STEPS, Settings};
+use barkit::gfx::{Align, Canvas, Color, Font, Gfx, Image, Rect};
+use barkit::theme::Theme;
+use std::borrow::Cow;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub const WIDTH: f32 = 360.0;
+/// Between the edge of the window and the cards.
+const PAD: f32 = 12.0;
+/// Between the cards.
+const GAP: f32 = 8.0;
+const INNER: f32 = WIDTH - 2.0 * PAD;
+/// Where a text begins that is not on a card.
+const MARGIN: f32 = 22.0;
+const RIGHT: f32 = WIDTH - MARGIN;
+const RADIUS: f32 = 18.0;
+const FOOTER: f32 = 46.0;
+const HEADER: f32 = 52.0;
+const STEP: f32 = 38.0;
+
+const PLAYER: f32 = 116.0;
+const COVER: f32 = 52.0;
+const TILE: f32 = 62.0;
+const SLIDER: f32 = 44.0;
+const ROUND: f32 = 44.0;
+const COLUMNS: usize = 4;
+const CELL: f32 = (INNER - 16.0) / COLUMNS as f32;
+const NAME: f32 = 20.0;
+const ROW: f32 = 40.0;
+const APP: f32 = 34.0;
+const APP_ICON: f32 = 20.0;
+const DEVICE: f32 = 54.0;
+const LABEL: f32 = 28.0;
+
+/// Only the slider, for a moment, while the wheel turns over the taskbar.
+pub const PEEK: f32 = SLIDER + 2.0 * PAD;
+/// No page is taller than this, a longer one scrolls.
+pub const TALLEST: f32 = 600.0;
+
+const BODY: Font = Font::text(14.0);
+const TITLE: Font = Font::text(15.0).bold();
+const SMALL: Font = Font::text(13.0);
+const CAPTION: Font = Font::small(12.0);
+const TINY: Font = Font::small(11.0);
+const GLYPH: Font = Font::icon(16.0);
+const LARGE: Font = Font::icon(18.0);
+
+mod glyph {
+    pub const SETTINGS: &str = "\u{E713}";
+    pub const BACK: &str = "\u{E72B}";
+    pub const NEXT: &str = "\u{E76C}";
+    pub const MINUS: &str = "\u{E738}";
+    pub const PLUS: &str = "\u{E710}";
+    pub const CHECK: &str = "\u{E73E}";
+    pub const LANGUAGE: &str = "\u{E774}";
+    pub const TURN: &str = "\u{E8AB}";
+    pub const PREVIOUS: &str = "\u{F8AC}";
+    pub const PLAY: &str = "\u{F5B0}";
+    pub const PAUSE: &str = "\u{F8AE}";
+    pub const SKIP: &str = "\u{F8AD}";
+    pub const MUSIC: &str = "\u{EC4F}";
+    pub const MUTED: &str = "\u{E74F}";
+    pub const VOLUME: [&str; 4] = ["\u{E992}", "\u{E993}", "\u{E994}", "\u{E995}"];
+    pub const SPEAKERS: &str = "\u{E7F5}";
+    pub const HEADPHONES: &str = "\u{E7F6}";
+    pub const MONITOR: &str = "\u{E7F4}";
+    pub const MICROPHONE: &str = "\u{E720}";
+    pub const MICROPHONE_OFF: &str = "\u{F781}";
+    pub const SYSTEM: &str = "\u{E770}";
+    pub const ETHERNET: &str = "\u{E839}";
+    pub const WIFI: [&str; 4] = ["\u{E872}", "\u{E873}", "\u{E874}", "\u{E701}"];
+    pub const GLOBE: &str = "\u{E774}";
+    pub const BLUETOOTH: &str = "\u{E702}";
+    pub const QUIET: &str = "\u{E7ED}";
+    pub const NIGHT: &str = "\u{F08C}";
+    pub const CAPTURE: &str = "\u{F7ED}";
+    pub const DARK: &str = "\u{E708}";
+    pub const AWAKE: &str = "\u{EC32}";
+    pub const PROJECT: &str = "\u{EBC6}";
+    pub const COMPUTER: &str = "\u{E977}";
+    pub const PHONE: &str = "\u{E8EA}";
+    pub const KEYBOARD: &str = "\u{E765}";
+    pub const MOUSE: &str = "\u{E962}";
+    pub const GAMEPAD: &str = "\u{E7FC}";
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    Level,
+    Mute,
+    MicrophoneLevel,
+    MuteMicrophone,
+    App(usize),
+    MuteApp(usize),
+    Output(usize),
+    Input(usize),
+    PlayPause,
+    Previous,
+    Next,
+    Seek,
+    /// Another program that plays.
+    Turn,
+    ShowPlayer,
+    /// Turns Wi-Fi on and off, if there is one.
+    Network,
+    /// The list of networks of Windows.
+    Networks,
+    Bluetooth,
+    Device(usize),
+    AddDevice,
+    Button(Kind),
+    SoundSettings,
+    // Pages.
+    OpenSound,
+    OpenDevices,
+    OpenSettings,
+    OpenButtons,
+    OpenLanguages,
+    Back,
+    // Settings.
+    Edit(Kind),
+    Player,
+    Microphone,
+    Captions,
+    Accent(bool),
+    SmallerStep,
+    LargerStep,
+    Keys,
+    Tray,
+    Autostart,
+    /// None follows Windows.
+    Language(Option<Lang>),
+    Quit,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Hit {
+    pub rect: Rect,
+    pub action: Action,
+}
+
+/// What is under the mouse and under the keyboard now.
+#[derive(Clone, Copy, Default)]
+pub struct Pointer {
+    pub hover: Option<Action>,
+    pub pressed: bool,
+    pub focus: Option<Action>,
+}
+
+/// Everything that can be on and off. The window animates each of them from 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flag {
+    /// The round buttons take the first places, in the order of `Kind::ALL`.
+    Button(Kind),
+    Bluetooth,
+    Network,
+    Muted,
+    Playing,
+    Player,
+    Microphone,
+    Captions,
+    Keys,
+    Tray,
+    Autostart,
+}
+
+impl Flag {
+    pub const COUNT: usize = Kind::ALL.len() + 10;
+
+    pub fn index(self) -> usize {
+        let after = |i| Kind::ALL.len() + i;
+        match self {
+            Self::Button(kind) => kind as usize,
+            Self::Bluetooth => after(0),
+            Self::Network => after(1),
+            Self::Muted => after(2),
+            Self::Playing => after(3),
+            Self::Player => after(4),
+            Self::Microphone => after(5),
+            Self::Captions => after(6),
+            Self::Keys => after(7),
+            Self::Tray => after(8),
+            Self::Autostart => after(9),
+        }
+    }
+}
+
+/// The slider that is held or was held the last.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Held {
+    pub action: Option<Action>,
+    /// From 0 to 1: held with the mouse.
+    pub grip: f32,
+    /// From -1 to 1: pulled over the edge.
+    pub pull: f32,
+}
+
+/// What the window tells about.
+#[derive(Clone, Copy)]
+pub struct State<'a> {
+    pub settings: &'a Settings,
+    pub sound: &'a Sound,
+    pub track: Option<&'a Track>,
+    /// Seconds.
+    pub position: f64,
+    pub network: &'a Network,
+    pub bluetooth: &'a Bluetooth,
+    /// Levels that the sliders show on their way to the real ones.
+    pub level: f32,
+    pub microphone: f32,
+    pub on: &'a [f32; Flag::COUNT],
+    pub held: Held,
+    /// A round button that is carried to another place, and where its middle is.
+    pub carried: Option<(Kind, (f32, f32))>,
+}
+
+impl State<'_> {
+    fn on(&self, flag: Flag) -> f32 {
+        self.on[flag.index()]
+    }
+}
+
+/// The window under a page.
+#[derive(Clone, Copy)]
+pub struct Sheet<'a> {
+    pub theme: &'a Theme,
+    pub lang: Lang,
+    pub pointer: Pointer,
+    /// While the window goes from one page to another, it is not as tall as the page wants.
+    pub height: f32,
+    pub scroll: f32,
+}
+
+/// A frame of the window: draws and collects the areas for clicks along the way.
+struct Page<'a> {
+    c: &'a mut Canvas,
+    t: &'a Theme,
+    lang: Lang,
+    pointer: Pointer,
+    height: f32,
+    scroll: f32,
+    hits: Vec<Hit>,
+}
+
+/// A color a bit away from the sheet: cards and buttons that are off.
+fn card(t: &Theme) -> Color {
+    match (contrast(t), t.dark) {
+        (true, _) => t.sheet,
+        (_, true) => Color::hex(0xFFFFFF, 0.055),
+        (_, false) => Color::hex(0xFFFFFF, 0.62),
+    }
+}
+
+/// The person has chosen the colors, and nothing may be added to them.
+fn contrast(t: &Theme) -> bool {
+    t.line.3 == 1.0
+}
+
+fn off(t: &Theme) -> Color {
+    if contrast(t) { t.sheet } else { t.text.fade(if t.dark { 0.10 } else { 0.08 }) }
+}
+
+/// The filled part of a slider and what lies on it.
+fn ink(t: &Theme, accent: bool) -> (Color, Color) {
+    match accent || contrast(t) {
+        true => (t.accent, t.on_accent),
+        false => (Color(t.text.0, t.text.1, t.text.2, 1.0).mix(t.solid().sheet, 0.06), t.solid().sheet),
+    }
+}
+
+impl<'a> Page<'a> {
+    fn new(c: &'a mut Canvas, sheet: Sheet<'a>) -> Self {
+        let Sheet { theme: t, lang, pointer, height, scroll } = sheet;
+        Self { c, t, lang, pointer, height, scroll, hits: Vec::new() }
+    }
+
+    fn hovered(&self, action: Action) -> bool {
+        self.pointer.hover == Some(action)
+    }
+
+    /// Highlights an area under the mouse and takes the clicks.
+    fn button(&mut self, rect: Rect, radius: f32, action: Action) {
+        self.hits.push(Hit { rect, action });
+        if self.hovered(action) {
+            let color = if self.pointer.pressed { self.t.pressed } else { self.t.hover };
+            self.c.fill(rect, radius, color);
+        }
+        self.focus(rect, radius, action);
+    }
+
+    fn focus(&mut self, rect: Rect, radius: f32, action: Action) {
+        if self.pointer.focus == Some(action) {
+            self.c.stroke(rect.inflate(2.0), radius + 2.0, 2.0, self.t.text);
+        }
+    }
+
+    fn icon_button(&mut self, icon: &str, (x, y): (f32, f32), action: Action, color: Color) {
+        self.button(Rect::new(x - 17.0, y - 17.0, 34.0, 34.0), 17.0, action);
+        self.c.text(icon, GLYPH, x, y, Align::Center, color);
+    }
+
+    fn card(&mut self, rect: Rect) {
+        self.c.fill(rect, RADIUS, card(self.t));
+        if contrast(self.t) {
+            self.c.stroke(rect, RADIUS, 1.0, self.t.line);
+        }
+    }
+
+    /// A round button. `on` from 0 to 1.
+    fn round(&mut self, icon: &str, (x, y): (f32, f32), size: f32, on: f32, action: Action) {
+        let t = self.t;
+        let rect = Rect::new(x - size / 2.0, y - size / 2.0, size, size);
+        self.c.fill(rect, size / 2.0, off(t).mix(t.accent, on));
+        if contrast(t) {
+            self.c.stroke(rect, size / 2.0, 1.0, t.line);
+        }
+        self.button(rect, size / 2.0, action);
+        self.c.text(icon, LARGE, x, y, Align::Center, t.text.mix(t.on_accent, on));
+    }
+
+    fn line(&mut self, text: &str, font: Font, (x, y): (f32, f32), room: f32, color: Color) {
+        let text = shortened(self.c.gfx(), text, font, room);
+        self.c.text(&text, font, x, y, Align::Left, color);
+    }
+
+    fn header(&mut self, title: &str) -> f32 {
+        self.icon_button(glyph::BACK, (MARGIN + 7.0, HEADER / 2.0), Action::Back, self.t.text);
+        self.c.text(title, TITLE, MARGIN + 34.0, HEADER / 2.0, Align::Left, self.t.text) + MARGIN + 34.0
+    }
+
+    /// A thin line and a darker strip under the page, like in the panels of Windows 11.
+    fn footer(&mut self) -> f32 {
+        // Wider and taller than the window: no edges show up while the pages slide and the window grows.
+        let bar = Rect::new(-WIDTH, self.height - FOOTER, 3.0 * WIDTH, 4.0 * FOOTER);
+        self.c.fill(bar, 0.0, self.t.footer);
+        self.c.fill(Rect { h: 1.0, ..bar }, 0.0, self.t.line);
+        self.height - FOOTER / 2.0
+    }
+
+    /// A text in the footer that opens something.
+    fn footer_link(&mut self, text: &str, action: Action) {
+        let y = self.footer();
+        let wide = self.c.measure(text, SMALL).ceil();
+        self.button(Rect::new(MARGIN - 10.0, y - 16.0, wide + 20.0, 32.0), 16.0, action);
+        self.c.text(text, SMALL, MARGIN, y, Align::Left, self.t.text);
+    }
+
+    fn toggle(&mut self, rect: Rect, y: f32, on: f32, action: Action) {
+        let t = *self.t;
+        let track = Rect::new(RIGHT - 42.0, y - 12.0, 42.0, 24.0);
+        self.hits.push(Hit { rect, action });
+        self.c.fill(track, 12.0, off(&t).mix(t.accent, on));
+        if contrast(&t) {
+            self.c.stroke(track, 12.0, 1.0, t.line);
+        }
+        let r = if self.hovered(action) { 9.0 } else { 8.0 };
+        let x = track.x + 12.0 + 18.0 * on;
+        self.c.fill(Rect::new(x - r, y - r, 2.0 * r, 2.0 * r), r, t.muted.mix(t.on_accent, on));
+        self.focus(track, 12.0, action);
+    }
+
+    fn segments(&mut self, y: f32, options: &[(&str, Action, bool)]) {
+        let t = *self.t;
+        let widths: Vec<f32> = options.iter().map(|o| segment(self.c.gfx(), o.0)).collect();
+        let total: f32 = widths.iter().sum();
+        let mut x = RIGHT - total - 2.0;
+        self.c.fill(Rect::new(x - 2.0, y - 15.0, total + 4.0, 30.0), 15.0, off(&t));
+        for (&(name, action, selected), w) in options.iter().zip(widths) {
+            let rect = Rect::new(x, y - 13.0, w, 26.0);
+            if selected {
+                self.c.fill(rect, 13.0, if t.dark { t.text.fade(0.18) } else { t.on_accent.fade(0.95) });
+                if contrast(&t) {
+                    self.c.stroke(rect, 13.0, 1.0, t.line);
+                }
+                self.hits.push(Hit { rect, action });
+                self.focus(rect, 13.0, action);
+            } else {
+                self.button(rect, 13.0, action);
+            }
+            self.c.text(name, SMALL, x + w / 2.0, y, Align::Center, if selected { t.text } else { t.muted });
+            x += w;
+        }
+    }
+
+    /// Draws what may be taller than the room between the header and `bottom`. `whole` is how tall it is.
+    fn scrolled(&mut self, bottom: f32, whole: f32, draw: impl FnOnce(&mut Page, f32)) {
+        let area = Rect::new(0.0, HEADER, WIDTH, (bottom - HEADER).max(0.0));
+        let hits = std::mem::take(&mut self.hits);
+        let scroll = self.scroll;
+        // The canvas is taken out for a moment to be handed to the closure as a part of the page.
+        let (t, lang, pointer, height) = (self.t, self.lang, self.pointer, self.height);
+        let mut inner = Vec::new();
+        self.c.clipped(area, |c| {
+            let mut p = Page { c, t, lang, pointer, height, scroll, hits: Vec::new() };
+            draw(&mut p, HEADER - scroll);
+            inner = p.hits;
+        });
+        self.hits = hits;
+        // Only what is seen can be clicked.
+        self.hits.extend(inner.into_iter().filter_map(|h| {
+            let (top, end) = (h.rect.y.max(area.y), (h.rect.y + h.rect.h).min(area.y + area.h));
+            (top < end).then_some(Hit { rect: Rect { y: top, h: end - top, ..h.rect }, ..h })
+        }));
+        if whole > area.h + 1.0 {
+            let long = (area.h * area.h / whole).max(24.0);
+            let at = area.y + (area.h - long) * (scroll / (whole - area.h)).clamp(0.0, 1.0);
+            self.c.fill(Rect::new(WIDTH - 6.0, at, 3.0, long), 1.5, self.t.faint);
+        }
+    }
+
+    /// A thick slider. The filled part never gets shorter than a circle: the icon always lies on it.
+    fn slider(&mut self, r: Rect, s: Slide) {
+        let t = self.t;
+        let radius = r.h / 2.0;
+        // Held, it is a bit thicker. Pulled, it gets longer and thinner, like rubber.
+        let held = s.held.action == Some(s.action);
+        let (grip, pull) = if held { (s.held.grip, s.held.pull) } else { (0.0, 0.0) };
+        let (grow, longer) = (2.0 * grip - 2.0 * pull.abs(), 9.0 * pull);
+        let shape = Rect::new(r.x + longer.min(0.0), r.y - grow, r.w + longer.abs(), r.h + 2.0 * grow);
+        self.hits.push(Hit { rect: r, action: s.action });
+        self.hits.push(Hit { rect: Rect { w: r.h, ..r }, action: s.mute });
+        self.c.fill(shape, shape.h / 2.0, t.faint.fade(0.62));
+        let (color, on_color) = ink(t, s.accent);
+        // A muted one keeps its level, only pale.
+        let color = color.mix(Color(color.0, color.1, color.2, 0.45), s.muted);
+        let part = Rect { w: shape.h + (shape.w - shape.h) * (s.level / 100.0).clamp(0.0, 1.0), ..shape };
+        self.c.fill(part, shape.h / 2.0, color);
+        if contrast(t) {
+            self.c.stroke(shape, shape.h / 2.0, 1.0, t.line);
+        }
+        let middle = r.y + radius;
+        match s.icon {
+            Icon::Glyph(icon) => {
+                self.c.text(
+                    icon,
+                    if r.h > 40.0 { LARGE } else { GLYPH },
+                    r.x + radius,
+                    middle,
+                    Align::Center,
+                    on_color,
+                );
+            }
+            Icon::Image(image) => {
+                let size = image.width as f32 / self.c.scale;
+                let place =
+                    Rect::new(self.c.snap(r.x + radius - size / 2.0), self.c.snap(middle - size / 2.0), size, size);
+                self.c.image(image, place, 0.0);
+            }
+        }
+        let number = self.lang.percentage(s.number);
+        let room = r.w - r.h - 14.0 - 12.0 - self.c.measure(&number, SMALL);
+        let name = shortened(self.c.gfx(), s.name, SMALL, room).into_owned();
+        // The texts are half on the filled part and half beside it, and each half needs its own color.
+        let end = part.x + part.w;
+        for (clip, color) in [
+            (Rect { w: part.w, ..shape }, on_color),
+            (Rect { x: end, w: (shape.x + shape.w - end).max(0.0), ..shape }, t.text),
+        ] {
+            self.c.clipped(clip, |c| {
+                c.text(&name, SMALL, r.x + r.h, middle, Align::Left, color);
+                c.text(&number, SMALL, r.x + r.w - 14.0, middle, Align::Right, color);
+            });
+        }
+        self.focus(shape, shape.h / 2.0, s.action);
+    }
+}
+
+enum Icon<'a> {
+    Glyph(&'a str),
+    Image(&'a Image),
+}
+
+struct Slide<'a> {
+    icon: Icon<'a>,
+    name: &'a str,
+    /// What the slider shows and what the number says.
+    level: f32,
+    number: f32,
+    muted: f32,
+    accent: bool,
+    held: Held,
+    action: Action,
+    mute: Action,
+}
+
+fn segment(gfx: &Gfx, name: &str) -> f32 {
+    gfx.width(name, SMALL).ceil() + 24.0
+}
+
+/// A long name ends with an ellipsis.
+fn shortened<'a>(gfx: &Gfx, name: &'a str, font: Font, room: f32) -> Cow<'a, str> {
+    if gfx.width(name, font) <= room {
+        return name.into();
+    }
+    // Halving finds the place in a few steps: a track may have a very long name.
+    let ends: Vec<usize> = name.char_indices().map(|(i, _)| i).collect();
+    let cut = |end: usize| format!("{}…", name[..ends[end]].trim_end());
+    let fits = ends.partition_point(|end| gfx.width(&format!("{}…", name[..*end].trim_end()), font) <= room);
+    cut(fits.saturating_sub(1)).into()
+}
+
+// ---------------------------------------------------------------- where the mouse is on a slider
+
+fn along(x: f32, left: f32, width: f32, knob: f32) -> (f32, f32) {
+    let part = (x - left - knob / 2.0) / (width - knob) * 100.0;
+    let over = if x < left { x - left } else { (x - left - width).max(0.0) };
+    (part.clamp(0.0, 100.0), over)
+}
+
+/// The level under the mouse and how far the mouse is behind the edge: negative on the left.
+pub fn level_at(action: Action, x: f32) -> (f32, f32) {
+    match action {
+        Action::Seek => along(x, SEEK.0, SEEK.1, 0.0),
+        Action::App(_) => along(x, PAD, INNER, APP),
+        _ => along(x, PAD, INNER, SLIDER),
+    }
+}
+
+/// Rubber: the farther it is pulled, the less it gives.
+pub fn pull(over: f32) -> f32 {
+    over.signum() * (1.0 - (-over.abs() / 60.0).exp())
+}
+
+// ---------------------------------------------------------------- the main page
+
+#[derive(Clone, Copy, PartialEq)]
+enum Block {
+    Player,
+    Tiles,
+    Buttons,
+    Microphone,
+    Volume,
+}
+
+fn buttons_height(count: usize, captions: bool) -> f32 {
+    let rows = count.div_ceil(COLUMNS) as f32;
+    let name = if captions { NAME } else { 0.0 };
+    rows * (ROUND + name) + (rows - 1.0).max(0.0) * 10.0 + 24.0
+}
+
+/// What stands in the window, from the top down.
+fn blocks(s: &State) -> Vec<(Block, f32)> {
+    let mut all = Vec::with_capacity(5);
+    if s.settings.player && s.track.is_some() {
+        all.push((Block::Player, PLAYER));
+    }
+    all.push((Block::Tiles, TILE));
+    if !s.settings.buttons.is_empty() {
+        all.push((Block::Buttons, buttons_height(s.settings.buttons.len(), s.settings.captions)));
+    }
+    if s.settings.microphone && s.sound.microphone.is_some() {
+        all.push((Block::Microphone, SLIDER));
+    }
+    all.push((Block::Volume, SLIDER));
+    all
+}
+
+pub fn main_height(s: &State) -> f32 {
+    PAD + blocks(s).iter().map(|(_, h)| h + GAP).sum::<f32>() - GAP + PAD + FOOTER
+}
+
+pub fn main_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
+    let mut p = Page::new(c, sheet);
+    let footer = p.footer();
+    device_link(&mut p, s, footer);
+    p.icon_button(glyph::SETTINGS, (RIGHT - 7.0, footer), Action::OpenSettings, p.t.text);
+    // From the bottom up: the slider stays under the mouse while the window grows.
+    let mut y = p.height - FOOTER - PAD;
+    for (block, height) in blocks(s).into_iter().rev() {
+        y -= height;
+        match block {
+            Block::Player => player(&mut p, s, y),
+            Block::Tiles => tiles(&mut p, s, y),
+            Block::Buttons => buttons(&mut p, s, y, height),
+            Block::Microphone => microphone(&mut p, s, y),
+            Block::Volume => volume(&mut p, s, y),
+        }
+        y -= GAP;
+    }
+    p.hits
+}
+
+/// Only the volume. When the window opens, it stays where it was.
+pub fn peek_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
+    let mut p = Page::new(c, sheet);
+    let y = p.height - PAD - SLIDER;
+    volume(&mut p, s, y);
+    p.hits
+}
+
+fn volume(p: &mut Page, s: &State, y: f32) {
+    let r = Rect::new(PAD, y, INNER, SLIDER);
+    let Some(volume) = s.sound.volume else {
+        p.c.fill(r, SLIDER / 2.0, off(p.t));
+        p.c.text(p.lang.no_output, SMALL, WIDTH / 2.0, y + SLIDER / 2.0, Align::Center, p.t.muted);
+        return;
+    };
+    let icon = match volume.level.round() as u32 {
+        _ if volume.muted => glyph::MUTED,
+        0 => glyph::VOLUME[0],
+        1..34 => glyph::VOLUME[1],
+        34..67 => glyph::VOLUME[2],
+        _ => glyph::VOLUME[3],
+    };
+    p.slider(
+        r,
+        Slide {
+            icon: Icon::Glyph(icon),
+            name: "",
+            level: s.level,
+            number: volume.level,
+            muted: s.on(Flag::Muted),
+            accent: s.settings.accent,
+            held: s.held,
+            action: Action::Level,
+            mute: Action::Mute,
+        },
+    );
+}
+
+fn microphone(p: &mut Page, s: &State, y: f32) {
+    let Some(volume) = s.sound.microphone else { return };
+    p.slider(
+        Rect::new(PAD, y, INNER, SLIDER),
+        Slide {
+            icon: Icon::Glyph(if volume.muted { glyph::MICROPHONE_OFF } else { glyph::MICROPHONE }),
+            name: "",
+            level: s.microphone,
+            number: volume.level,
+            muted: s.on(Flag::Button(Kind::Microphone)),
+            accent: s.settings.accent,
+            held: s.held,
+            action: Action::MicrophoneLevel,
+            mute: Action::MuteMicrophone,
+        },
+    );
+}
+
+fn form(form: Form) -> &'static str {
+    match form {
+        Form::Speakers => glyph::SPEAKERS,
+        Form::Headphones => glyph::HEADPHONES,
+        Form::Screen => glyph::MONITOR,
+        Form::Microphone => glyph::MICROPHONE,
+    }
+}
+
+/// Where the sound goes. It opens the page with the devices and the programs.
+fn device_link(p: &mut Page, s: &State, y: f32) {
+    let t = p.t;
+    let device = s.sound.device();
+    let name = device.map_or(p.lang.sound, |d| &d.name);
+    let name = shortened(p.c.gfx(), name, SMALL, 210.0).into_owned();
+    let wide = p.c.measure(&name, SMALL).ceil();
+    p.button(Rect::new(MARGIN - 10.0, y - 16.0, wide + 68.0, 32.0), 16.0, Action::OpenSound);
+    let icon = device.map_or(glyph::SPEAKERS, |d| form(d.form));
+    p.c.text(icon, GLYPH, MARGIN + 7.0, y, Align::Center, t.text);
+    p.c.text(&name, SMALL, MARGIN + 24.0, y, Align::Left, t.text);
+    p.c.text(glyph::NEXT, Font::icon(10.0), MARGIN + 24.0 + wide + 13.0, y, Align::Center, t.muted);
+}
+
+// The player.
+
+/// Where the line with the position begins and how long it is.
+const SEEK: (f32, f32) = (PAD + 180.0, 98.0);
+
+fn player(p: &mut Page, s: &State, y: f32) {
+    let Some(track) = s.track else { return };
+    let t = p.t;
+    let r = Rect::new(PAD, y, INNER, PLAYER);
+    p.card(r);
+    if let Some(cover) = track.cover.as_ref().filter(|_| !contrast(t)) {
+        p.c.fill(r, RADIUS, cover.tint.fade(if t.dark { 0.30 } else { 0.22 }));
+    }
+    let art = Rect::new(p.c.snap(r.x + 14.0), p.c.snap(y + 14.0), COVER, COVER);
+    match &track.cover {
+        Some(cover) => p.c.image(&cover.image, art, 12.0),
+        None => {
+            p.c.fill(art, 12.0, off(t));
+            p.c.text(glyph::MUSIC, Font::icon(22.0), art.x + COVER / 2.0, art.y + COVER / 2.0, Align::Center, t.muted);
+        }
+    }
+    let several = track.players > 1;
+    let (x, room) = (art.x + COVER + 12.0, r.w - COVER - 40.0 - if several { 34.0 } else { 0.0 });
+    p.button(Rect::new(art.x - 6.0, art.y - 6.0, room + COVER + 24.0, COVER + 12.0), 14.0, Action::ShowPlayer);
+    let artist = !track.artist.is_empty();
+    let middle = art.y + COVER / 2.0;
+    p.line(&track.title, BODY.bold(), (x, middle - if artist { 10.0 } else { 0.0 }), room, t.text);
+    if artist {
+        p.line(&track.artist, SMALL, (x, middle + 10.0), room, t.muted);
+    }
+    if several {
+        p.icon_button(glyph::TURN, (r.x + r.w - 26.0, middle), Action::Turn, t.text);
+    }
+
+    let y = y + PLAYER - 26.0;
+    let from = match track.length {
+        Some(_) => r.x + 29.0,
+        // Without the line the buttons stand in the middle.
+        None => WIDTH / 2.0 - 40.0,
+    };
+    let dim = |on: bool| if on { t.text } else { t.faint };
+    let toggle = if track.playing { glyph::PAUSE } else { glyph::PLAY };
+    for (i, (icon, action, on)) in [
+        (glyph::PREVIOUS, Action::Previous, track.previous),
+        (toggle, Action::PlayPause, true),
+        (glyph::SKIP, Action::Next, track.next),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        p.icon_button(icon, (from + 40.0 * i as f32, y), action, dim(on));
+    }
+    if let Some(length) = track.length {
+        let (x, w) = SEEK;
+        let thick =
+            if track.seekable && (p.hovered(Action::Seek) || s.held.action == Some(Action::Seek)) { 6.0 } else { 4.0 };
+        let line = Rect::new(x, y - thick / 2.0, w, thick);
+        p.c.fill(line, thick / 2.0, t.faint);
+        let part = (s.position / length).clamp(0.0, 1.0) as f32;
+        p.c.fill(Rect { w: (w * part).max(thick), ..line }, thick / 2.0, t.text);
+        p.c.text(&minutes(s.position), TINY, x - 8.0, y, Align::Right, t.muted);
+        p.c.text(&minutes(length), TINY, x + w + 8.0, y, Align::Left, t.muted);
+        if track.seekable {
+            p.hits.push(Hit { rect: Rect::new(x - 4.0, y - 12.0, w + 8.0, 24.0), action: Action::Seek });
+            p.focus(line, thick / 2.0, Action::Seek);
+        }
+    }
+}
+
+pub fn minutes(seconds: f64) -> String {
+    let all = seconds.max(0.0) as u64;
+    match all / 3600 {
+        0 => format!("{}:{:02}", all / 60, all % 60),
+        hours => format!("{hours}:{:02}:{:02}", all / 60 % 60, all % 60),
+    }
+}
+
+// The network and Bluetooth.
+
+fn tiles(p: &mut Page, s: &State, y: f32) {
+    let lang = p.lang;
+    let net = s.network;
+    let icon = match (net.bars, net.reach) {
+        (Some(bars), _) => glyph::WIFI[(bars.saturating_sub(2) as usize).min(3)],
+        (None, Reach::None) => glyph::GLOBE,
+        (None, _) => glyph::ETHERNET,
+    };
+    let state = match net.reach {
+        Reach::Internet => net.name.as_str(),
+        Reach::Local => lang.no_internet,
+        Reach::None if net.wifi == Some(false) => lang.wifi_off,
+        Reach::None => lang.not_connected,
+    };
+    tile(p, (PAD, y), icon, s.on(Flag::Network), (lang.internet, state), (Action::Network, Action::Networks));
+
+    let blue = s.bluetooth;
+    let device = blue.connected();
+    let known = match (blue.on, device) {
+        (None, _) => lang.no_adapter,
+        (Some(false), _) => lang.off,
+        (_, Some(d)) => d.name.as_str(),
+        _ if blue.devices.iter().any(|d| d.link == Link::Busy) => lang.connecting,
+        _ => lang.on,
+    };
+    let at = (PAD + (INNER + GAP) / 2.0, y);
+    let names = (lang.bluetooth, known);
+    tile(p, at, glyph::BLUETOOTH, s.on(Flag::Bluetooth), names, (Action::Bluetooth, Action::OpenDevices));
+    if let Some(battery) = device.and_then(|d| d.battery).filter(|_| blue.on == Some(true)) {
+        let end = at.0 + (INNER - GAP) / 2.0 - 12.0;
+        p.c.text(&lang.percentage(battery as f32), TINY, end, y + TILE / 2.0 - 8.0, Align::Right, p.t.muted);
+    }
+}
+
+/// The circle switches, the rest opens a list. That is how it works in One UI.
+fn tile(p: &mut Page, (x, y): (f32, f32), icon: &str, on: f32, (name, state): (&str, &str), actions: (Action, Action)) {
+    let t = p.t;
+    let r = Rect::new(x, y, (INNER - GAP) / 2.0, TILE);
+    p.card(r);
+    p.button(r, RADIUS, actions.1);
+    let text = x + 58.0;
+    let room = r.x + r.w - text - 10.0;
+    p.line(name, BODY.bold(), (text, y + TILE / 2.0 - 9.0), room, t.text);
+    p.line(state, CAPTION, (text, y + TILE / 2.0 + 10.0), room, t.muted);
+    p.round(icon, (x + 30.0, y + TILE / 2.0), 40.0, on, actions.0);
+}
+
+// The round buttons.
+
+fn face(kind: Kind, lang: Lang, on: bool) -> (&'static str, &'static str) {
+    match kind {
+        Kind::Quiet => (glyph::QUIET, lang.quiet),
+        Kind::Night => (glyph::NIGHT, lang.night),
+        Kind::Microphone => (if on { glyph::MICROPHONE_OFF } else { glyph::MICROPHONE }, lang.microphone),
+        Kind::Capture => (glyph::CAPTURE, lang.capture),
+        Kind::Dark => (glyph::DARK, lang.dark),
+        Kind::Awake => (glyph::AWAKE, lang.awake),
+        Kind::Project => (glyph::PROJECT, lang.project),
+        Kind::Screen => (glyph::MONITOR, lang.screen),
+    }
+}
+
+/// The middle of a round button on a card that begins at `top`.
+fn cell(i: usize, count: usize, top: f32, name: f32) -> (f32, f32) {
+    // Fewer than a row: they share the whole width.
+    let columns = count.clamp(1, COLUMNS);
+    let wide = COLUMNS as f32 * CELL / columns as f32;
+    let (column, row) = ((i % COLUMNS) as f32, (i / COLUMNS) as f32);
+    (PAD + 8.0 + wide * (column + 0.5), top + 12.0 + ROUND / 2.0 + row * (ROUND + name + 10.0))
+}
+
+fn buttons(p: &mut Page, s: &State, y: f32, height: f32) {
+    p.card(Rect::new(PAD, y, INNER, height));
+    let name = if s.settings.captions { NAME } else { 0.0 };
+    let count = s.settings.buttons.len();
+    for (i, kind) in s.settings.buttons.iter().enumerate() {
+        let at = cell(i, count, y, name);
+        let on = s.on(Flag::Button(*kind));
+        let (icon, caption) = face(*kind, p.lang, on > 0.5);
+        p.round(icon, at, ROUND, on, Action::Button(*kind));
+        if s.settings.captions {
+            p.c.text(caption, TINY, at.0, at.1 + ROUND / 2.0 + 12.0, Align::Center, p.t.muted);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- sound
+
+fn sound_parts(s: &Sound) -> [(usize, f32); 3] {
+    [(s.outputs.len(), ROW), (s.apps.len(), APP + 6.0), (s.inputs.len(), ROW)]
+}
+
+fn sound_content(s: &Sound) -> f32 {
+    sound_parts(s).into_iter().filter(|(count, _)| *count > 0).map(|(n, h)| LABEL + n as f32 * h + 8.0).sum::<f32>()
+        + 4.0
+}
+
+pub fn sound_height(s: &State) -> f32 {
+    HEADER + sound_content(s.sound) + FOOTER
+}
+
+pub fn sound_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
+    let (t, lang) = (sheet.theme, sheet.lang);
+    let mut p = Page::new(c, sheet);
+    p.header(lang.sound);
+    let sound = s.sound;
+    p.scrolled(p.height - FOOTER, sound_content(sound), |p, top| {
+        let mut y = top;
+        for (part, name) in [lang.output, lang.programs, lang.input].into_iter().enumerate() {
+            let (count, step) = sound_parts(sound)[part];
+            if count == 0 {
+                continue;
+            }
+            p.c.text(name, CAPTION, MARGIN, y + LABEL / 2.0 - 2.0, Align::Left, t.muted);
+            y += LABEL;
+            if part == 1 {
+                for (i, app) in sound.apps.iter().enumerate() {
+                    program(p, s, i, app, y + i as f32 * step);
+                }
+            } else {
+                let (list, chosen) =
+                    if part == 0 { (&sound.outputs, sound.output) } else { (&sound.inputs, sound.input) };
+                p.card(Rect::new(PAD, y, INNER, count as f32 * step));
+                for (i, device) in list.iter().enumerate() {
+                    let action = if part == 0 { Action::Output(i) } else { Action::Input(i) };
+                    let r = Rect::new(PAD, y + i as f32 * step, INNER, step);
+                    let on = chosen == Some(i);
+                    p.button(r, RADIUS, action);
+                    let middle = r.y + step / 2.0;
+                    let color = if on { t.accent } else { t.text };
+                    p.c.text(form(device.form), GLYPH, r.x + 24.0, middle, Align::Center, color);
+                    let font = if on { SMALL.bold() } else { SMALL };
+                    p.line(&device.name, font, (r.x + 46.0, middle), r.w - 46.0 - 44.0, t.text);
+                    if on {
+                        p.c.text(glyph::CHECK, GLYPH, r.x + r.w - 24.0, middle, Align::Center, color);
+                    }
+                }
+            }
+            y += count as f32 * step + 8.0;
+        }
+    });
+    p.footer_link(lang.sound_settings, Action::SoundSettings);
+    p.hits
+}
+
+fn program(p: &mut Page, s: &State, i: usize, app: &audio::App, y: f32) {
+    let icon = match &app.icon {
+        _ if app.volume.muted => Icon::Glyph(glyph::MUTED),
+        Some(image) => Icon::Image(image),
+        None if app.path.is_empty() => Icon::Glyph(glyph::SYSTEM),
+        None => Icon::Glyph(glyph::MUSIC),
+    };
+    p.slider(
+        Rect::new(PAD, y, INNER, APP),
+        Slide {
+            icon,
+            name: if app.path.is_empty() { p.lang.system_sounds } else { &app.name },
+            level: app.volume.level,
+            number: app.volume.level,
+            muted: app.volume.muted as u8 as f32,
+            accent: s.settings.accent,
+            held: s.held,
+            action: Action::App(i),
+            mute: Action::MuteApp(i),
+        },
+    );
+}
+
+/// The size of an icon of a program in pixels.
+pub fn icon_pixels(scale: f32) -> i32 {
+    (APP_ICON * scale).round() as i32
+}
+
+/// The size of a cover in pixels.
+pub fn cover_pixels(scale: f32) -> u32 {
+    (COVER * scale).round() as u32
+}
+
+// ---------------------------------------------------------------- Bluetooth
+
+fn devices_content(b: &Bluetooth) -> f32 {
+    b.devices.len().max(1) as f32 * DEVICE + 12.0
+}
+
+pub fn devices_height(s: &State) -> f32 {
+    HEADER + devices_content(s.bluetooth) + FOOTER
+}
+
+pub fn devices_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
+    let (t, lang) = (sheet.theme, sheet.lang);
+    let mut p = Page::new(c, sheet);
+    p.header(lang.bluetooth);
+    if s.bluetooth.on.is_some() {
+        let r = Rect::new(RIGHT - 50.0, 10.0, 58.0, 32.0);
+        p.toggle(r, HEADER / 2.0, s.on(Flag::Bluetooth), Action::Bluetooth);
+    }
+    let devices = &s.bluetooth.devices;
+    p.scrolled(p.height - FOOTER, devices_content(s.bluetooth), |p, y| {
+        p.card(Rect::new(PAD, y, INNER, devices.len().max(1) as f32 * DEVICE));
+        if devices.is_empty() {
+            let text = if s.bluetooth.on.is_some() { lang.no_devices } else { lang.no_adapter };
+            p.c.text(text, SMALL, WIDTH / 2.0, y + DEVICE / 2.0, Align::Center, t.muted);
+        }
+        for (i, device) in devices.iter().enumerate() {
+            let r = Rect::new(PAD, y + i as f32 * DEVICE, INNER, DEVICE);
+            let middle = r.y + DEVICE / 2.0;
+            // The rest connect by themselves when they are turned on.
+            if device.obeys() && s.bluetooth.on == Some(true) {
+                p.button(r, RADIUS, Action::Device(i));
+            }
+            let on = device.link == Link::On;
+            let circle = Rect::new(r.x + 11.0, middle - 18.0, 36.0, 36.0);
+            p.c.fill(circle, 18.0, if on { t.accent } else { off(t) });
+            let icon = match device.kind {
+                DeviceKind::Headphones => glyph::HEADPHONES,
+                DeviceKind::Computer => glyph::COMPUTER,
+                DeviceKind::Phone => glyph::PHONE,
+                DeviceKind::Keyboard => glyph::KEYBOARD,
+                DeviceKind::Mouse => glyph::MOUSE,
+                DeviceKind::Gamepad => glyph::GAMEPAD,
+                DeviceKind::Other => glyph::BLUETOOTH,
+            };
+            p.c.text(icon, GLYPH, r.x + 29.0, middle, Align::Center, if on { t.on_accent } else { t.text });
+            p.line(&device.name, BODY, (r.x + 58.0, middle - 9.0), r.w - 72.0, t.text);
+            let state = match (device.link, device.battery) {
+                (Link::Busy, _) => lang.connecting.to_owned(),
+                (Link::Off, _) => lang.not_connected.to_owned(),
+                (Link::On, None) => lang.connected.to_owned(),
+                (Link::On, Some(n)) => fill(lang.connected_battery, [("percent", &lang.percentage(n as f32))]),
+            };
+            p.line(&state, CAPTION, (r.x + 58.0, middle + 10.0), r.w - 72.0, t.muted);
+        }
+    });
+    p.footer_link(lang.add_device, Action::AddDevice);
+    p.hits
+}
+
+// ---------------------------------------------------------------- settings
+
+pub const SETTINGS_HEIGHT: f32 = HEADER + 9.0 * STEP + 8.0 + FOOTER;
+
+pub fn settings_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
+    let (t, lang) = (sheet.theme, sheet.lang);
+    let mut p = Page::new(c, sheet);
+    let title = p.header(lang.settings);
+    p.c.text(VERSION, CAPTION, title + 10.0, HEADER / 2.0 + 1.0, Align::Left, t.muted);
+    p.icon_button(glyph::LANGUAGE, (RIGHT - 7.0, HEADER / 2.0), Action::OpenLanguages, t.text);
+
+    let row = |i: usize| HEADER + (i as f32 + 0.5) * STEP;
+    let whole = |y: f32| Rect::new(PAD, y - STEP / 2.0, INNER, STEP);
+    let name = |p: &mut Page, i: usize, text: &str| p.c.text(text, BODY, MARGIN, row(i), Align::Left, t.text);
+
+    p.button(whole(row(0)), 12.0, Action::OpenButtons);
+    name(&mut p, 0, lang.buttons);
+    p.c.text(glyph::NEXT, Font::icon(12.0), RIGHT - 6.0, row(0), Align::Center, t.muted);
+    for (i, text, flag, action) in [
+        (1, lang.captions, Flag::Captions, Action::Captions),
+        (2, lang.player, Flag::Player, Action::Player),
+        (3, lang.microphone_slider, Flag::Microphone, Action::Microphone),
+        (6, lang.keys, Flag::Keys, Action::Keys),
+        (7, lang.tray, Flag::Tray, Action::Tray),
+        (8, lang.autostart, Flag::Autostart, Action::Autostart),
+    ] {
+        name(&mut p, i, text);
+        p.toggle(whole(row(i)), row(i), s.on(flag), action);
+    }
+    name(&mut p, 4, lang.slider_color);
+    let accent = s.settings.accent;
+    let colors = [(lang.neutral, Action::Accent(false), !accent), (lang.accent, Action::Accent(true), accent)];
+    p.segments(row(4), &colors);
+    name(&mut p, 5, lang.wheel_step);
+    let step = s.settings.step;
+    let dim = |more: bool| if more { t.text } else { t.faint };
+    p.icon_button(glyph::MINUS, (RIGHT - 82.0, row(5)), Action::SmallerStep, dim(step > STEPS[0]));
+    p.c.text(&lang.percentage(step as f32), SMALL, RIGHT - 45.0, row(5), Align::Center, t.text);
+    p.icon_button(glyph::PLUS, (RIGHT - 8.0, row(5)), Action::LargerStep, dim(step < STEPS[STEPS.len() - 1]));
+
+    p.footer_link(lang.quit, Action::Quit);
+    p.hits
+}
+
+// The page where the round buttons are chosen.
+
+const HINT: f32 = 30.0;
+
+/// The buttons that are not in the window.
+fn spare(s: &Settings) -> Vec<Kind> {
+    Kind::ALL.into_iter().filter(|k| !s.buttons.contains(k)).collect()
+}
+
+pub fn buttons_page_height(s: &Settings) -> f32 {
+    let part = |count: usize| if count > 0 { HINT + buttons_height(count, true) } else { 0.0 };
+    HEADER + part(s.buttons.len()) + part(Kind::ALL.len() - s.buttons.len()) + PAD
+}
+
+/// The middle of the place on that page.
+pub fn place_of(i: usize) -> (f32, f32) {
+    cell(i, COLUMNS, HEADER + HINT, NAME)
+}
+
+/// Which place on that page the mouse is over.
+pub fn place_at(s: &Settings, (x, y): (f32, f32)) -> Option<usize> {
+    let count = s.buttons.len();
+    let near = |i: &usize| {
+        let (cx, cy) = place_of(*i);
+        (x - cx).abs() < CELL / 2.0 && (y - cy - NAME / 2.0).abs() < (ROUND + NAME + 10.0) / 2.0
+    };
+    (0..count).find(near)
+}
+
+pub fn buttons_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
+    let (t, lang) = (sheet.theme, sheet.lang);
+    let mut p = Page::new(c, sheet);
+    p.header(lang.buttons);
+    let mut y = HEADER;
+    let spare = spare(s.settings);
+    for (list, hint, chosen) in [(&s.settings.buttons, lang.buttons_hint, true), (&spare, lang.buttons_more, false)] {
+        if list.is_empty() {
+            continue;
+        }
+        p.c.text(hint, CAPTION, MARGIN, y + HINT / 2.0 - 2.0, Align::Left, t.muted);
+        y += HINT;
+        let height = buttons_height(list.len(), true);
+        if chosen {
+            p.card(Rect::new(PAD, y, INNER, height));
+        }
+        for (i, kind) in list.iter().enumerate() {
+            let at = cell(i, COLUMNS, y, NAME);
+            if s.carried.is_none_or(|(carried, _)| carried != *kind) {
+                edited(&mut p, *kind, at, chosen);
+            } else {
+                // The place it will take.
+                p.c.stroke(Rect::new(at.0 - 22.0, at.1 - 22.0, ROUND, ROUND), ROUND / 2.0, 1.0, t.faint);
+            }
+        }
+        y += height;
+    }
+    if let Some((kind, at)) = s.carried {
+        // Whatever it flies over must not shine through.
+        let sheet = t.solid().sheet;
+        p.c.fill(Rect::new(at.0 - 24.0, at.1 - 24.0, ROUND + 4.0, ROUND + 4.0), ROUND / 2.0 + 2.0, sheet);
+        p.round(face(kind, lang, false).0, at, ROUND, 0.0, Action::Edit(kind));
+    }
+    p.hits
+}
+
+fn edited(p: &mut Page, kind: Kind, at: (f32, f32), chosen: bool) {
+    let (icon, caption) = face(kind, p.lang, false);
+    let opacity = p.c.opacity;
+    p.c.opacity = if chosen { opacity } else { opacity * 0.6 };
+    p.round(icon, at, ROUND, 0.0, Action::Edit(kind));
+    p.c.text(caption, TINY, at.0, at.1 + ROUND / 2.0 + 12.0, Align::Center, p.t.muted);
+    p.c.opacity = opacity;
+}
+
+const LANGUAGE: f32 = 36.0;
+
+pub fn languages_height() -> f32 {
+    HEADER + (Lang::all().count() + 1) as f32 * LANGUAGE + PAD
+}
+
+pub fn languages_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
+    let (t, lang) = (sheet.theme, sheet.lang);
+    let mut p = Page::new(c, sheet);
+    p.header(lang.language);
+    let options = [None].into_iter().chain(Lang::all().map(Some));
+    p.card(Rect::new(PAD, HEADER, INNER, (Lang::all().count() + 1) as f32 * LANGUAGE));
+    for (i, option) in options.enumerate() {
+        let r = Rect::new(PAD, HEADER + i as f32 * LANGUAGE, INNER, LANGUAGE);
+        p.button(r, RADIUS, Action::Language(option));
+        let (middle, on) = (r.y + LANGUAGE / 2.0, s.settings.language == option);
+        let name = option.map_or(lang.same_as_windows, |l| l.name);
+        p.c.text(name, if on { BODY.bold() } else { BODY }, MARGIN + 6.0, middle, Align::Left, t.text);
+        if on {
+            p.c.text(glyph::CHECK, GLYPH, r.x + r.w - 24.0, middle, Align::Center, t.accent);
+        }
+    }
+    p.hits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slider_ends_are_ends() {
+        assert_eq!(level_at(Action::Level, PAD + SLIDER / 2.0), (0.0, 0.0));
+        assert_eq!(level_at(Action::Level, WIDTH - PAD - SLIDER / 2.0), (100.0, 0.0));
+        assert_eq!(level_at(Action::Level, WIDTH / 2.0).0, 50.0);
+        assert_eq!(level_at(Action::Level, PAD - 5.0), (0.0, -5.0));
+        assert!(pull(1000.0) <= 1.0 && pull(-1000.0) >= -1.0 && pull(0.0) == 0.0);
+    }
+
+    #[test]
+    fn flags_have_places_of_their_own() {
+        let mut seen: Vec<_> = Kind::ALL.map(|k| Flag::Button(k).index()).to_vec();
+        seen.extend([Flag::Bluetooth, Flag::Network, Flag::Muted, Flag::Playing, Flag::Player].map(Flag::index));
+        seen.extend([Flag::Microphone, Flag::Captions, Flag::Keys, Flag::Tray, Flag::Autostart].map(Flag::index));
+        seen.sort();
+        assert_eq!(seen, (0..Flag::COUNT).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn time_reads_like_time() {
+        assert_eq!([0.0, 65.9, 3600.0, 3725.0].map(minutes), ["0:00", "1:05", "1:00:00", "1:02:05"]);
+    }
+
+    #[test]
+    fn buttons_are_found_where_they_are_drawn() {
+        let s = Settings { buttons: Kind::ALL.to_vec(), ..Settings::default() };
+        for i in 0..8 {
+            assert_eq!(place_at(&s, place_of(i)), Some(i));
+        }
+        assert_eq!(place_at(&s, (5.0, 5.0)), None);
+    }
+
+    #[test]
+    fn long_names_are_cut() {
+        let gfx = Gfx::new("en").unwrap();
+        assert_eq!(shortened(&gfx, "Short", BODY, 200.0), "Short");
+        let cut = shortened(&gfx, "A very long name of a track that nobody has room for", BODY, 120.0);
+        assert!(cut.ends_with('…') && cut.len() > 10 && gfx.width(&cut, BODY) <= 120.0, "{cut}");
+        assert_eq!(shortened(&gfx, "Музыка", BODY, 1.0), "…");
+    }
+
+    #[test]
+    fn every_language_fits() {
+        let gfx = Gfx::new("en").unwrap();
+        // Without the Windows 11 fonts the widths mean nothing: a test server runs Windows Server.
+        if !gfx.has_font(BODY) {
+            return;
+        }
+        let whole = RIGHT - MARGIN;
+        let mut wide = Vec::new();
+        for lang in Lang::all() {
+            let mut check = |text: &str, font: Font, room: f32| {
+                let width = gfx.width(text, font);
+                if width > room {
+                    wide.push(format!("{} {width:.0} > {room:.0}: {text}", lang.tag));
+                }
+            };
+            Kind::ALL.iter().for_each(|k| check(face(*k, lang, false).1, TINY, CELL));
+            let tile = (INNER - GAP) / 2.0 - 68.0;
+            check(lang.internet, BODY.bold(), tile);
+            [lang.not_connected, lang.no_internet, lang.wifi_off, lang.on, lang.off, lang.no_adapter, lang.connecting]
+                .iter()
+                .for_each(|text| check(text, CAPTION, tile));
+            [lang.buttons_hint, lang.buttons_more].iter().for_each(|text| check(text, CAPTION, whole));
+            [lang.sound_settings, lang.add_device, lang.quit].iter().for_each(|text| check(text, SMALL, whole));
+            let toggles = [lang.captions, lang.player, lang.microphone_slider, lang.keys, lang.tray, lang.autostart];
+            toggles.iter().for_each(|text| check(text, BODY, whole - 52.0));
+            check(lang.wheel_step, BODY, whole - 108.0);
+            let colors = segment(&gfx, lang.neutral) + segment(&gfx, lang.accent);
+            check(lang.slider_color, BODY, whole - colors - 14.0);
+            check(lang.settings, TITLE, 200.0);
+            check(lang.no_devices, SMALL, INNER - 24.0);
+        }
+        assert!(wide.is_empty(), "{wide:#?}");
+    }
+}
