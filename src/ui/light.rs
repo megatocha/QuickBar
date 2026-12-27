@@ -13,23 +13,30 @@ const ICON: f32 = 16.0;
 /// What lies over the network and sound icons.
 #[derive(Clone, Copy)]
 pub struct Veil {
-    /// The half with the brightness and the half with the sound. From 0 to 1: under the mouse.
-    pub hover: [f32; 2],
-    pub pressed: bool,
-    /// Where one half ends, in pixels.
-    pub split: i32,
-    /// The sun in place of an icon.
-    pub sun: Option<Sun>,
+    /// From 0 to 1: under the mouse, and pressed.
+    pub hover: f32,
+    pub press: f32,
+    pub patches: [Option<Patch>; 2],
 }
 
+/// A picture in place of an icon of Windows.
 #[derive(Clone, Copy)]
-pub struct Sun {
-    /// Short rays, for the lower half of the brightness.
-    pub low: bool,
+pub struct Patch {
+    pub sign: Sign,
+    /// From 0 to 1.
+    pub seen: f32,
     /// The icon under it, in pixels.
     pub icon: Zone,
     /// The taskbar on both sides of the icon.
     pub behind: [Color; 2],
+}
+
+#[derive(Clone, Copy)]
+pub enum Sign {
+    /// With short rays for the lower half of the brightness: from 0 to 1.
+    Sun(f32),
+    /// Windows shows the volume turned down to zero as pale waves, as if something could be heard.
+    Silence,
 }
 
 /// The size of the sun. A ray one pixel thick needs its middle in the middle of a pixel, or it spreads over two
@@ -42,31 +49,27 @@ fn sharp(scale: f32) -> f32 {
 pub fn veil(c: &mut Canvas, t: &Theme, v: Veil) {
     let scale = c.scale;
     let (w, h) = (c.width as f32 / scale, c.height as f32 / scale);
-    if let Some(sun) = v.sun {
+    let patches = v.patches.iter().flatten().filter(|p| p.seen > 0.0);
+    for p in patches.clone() {
         // The icon of Windows can't be taken away, so the color of the taskbar covers it.
-        let (left, right) = (sun.icon.start + 1, sun.icon.end - 1);
+        let (left, right) = (p.icon.start + 1, p.icon.end - 1);
         for x in left..right {
             let part = (x - left) as f32 / (right - left).max(1) as f32;
             let column = Rect::new(x as f32 / scale, h / 2.0 - 11.0, 1.0 / scale, 22.0);
-            c.fill(column, 0.0, sun.behind[0].mix(sun.behind[1], part));
+            c.fill(column, 0.0, p.behind[0].mix(p.behind[1], part).fade(p.seen));
         }
     }
-    let (split, color) = (v.split as f32 / scale, if v.pressed { t.pressed } else { t.hover });
-    // While the window is open both halves are lit, and that is one button without a seam.
-    let halves = match v.hover {
-        [light, sound] if light == sound => [(0.0, 0.0, 0.0), (sound, 0.0, w)],
-        [light, sound] => [(light, 0.0, split), (sound, split, w)],
-    };
-    for (hover, x, end) in halves {
-        if hover > 0.0 && end > x {
-            c.fill(Rect::new(x, 4.0, end - x, h - 8.0), 4.0, color.fade(hover));
-        }
+    if v.hover > 0.0 {
+        c.fill(Rect::new(0.0, 4.0, w, h - 8.0), 4.0, t.hover.mix(t.pressed, v.press).fade(v.hover));
     }
-    if let Some(sun) = v.sun {
-        let middle = (sun.icon.start + sun.icon.end) as f32 / 2.0 / scale;
-        // From the font of Windows: next to the sound any other sun looks blurred and heavy.
-        let icon = if sun.low { glyph::LOW_SUN } else { glyph::SUN };
-        c.text(icon, Font::icon(sharp(scale)), middle, h / 2.0, Align::Center, t.text);
+    for p in patches {
+        let at = ((p.icon.start + p.icon.end) as f32 / 2.0 / scale, h / 2.0);
+        let color = t.text.fade(p.seen);
+        match p.sign {
+            // From the font of Windows: next to the sound any other sun looks blurred and heavy.
+            Sign::Sun(low) => switch(c, [glyph::SUN, glyph::LOW_SUN], low, Font::icon(sharp(scale)), at, color),
+            Sign::Silence => switch(c, [glyph::MUTED; 2], 1.0, Font::icon(ICON), at, color),
+        }
     }
 }
 
@@ -119,7 +122,6 @@ pub(super) fn slider(p: &mut Page, s: &State, i: usize, y: f32) {
             icon: Icon::Sun(shown),
             name: &name,
             level: shown,
-            number: monitor.level,
             muted: (monitor.state == Talk::Asking) as u8 as f32,
             accent: s.settings.accent,
             held: s.held,

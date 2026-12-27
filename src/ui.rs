@@ -58,6 +58,10 @@ const TITLE: Font = Font::text(15.0).bold();
 const SMALL: Font = Font::text(13.0);
 const CAPTION: Font = Font::small(12.0);
 const TINY: Font = Font::small(11.0);
+/// How much a pressed button shrinks on each side.
+const GIVE: f32 = 1.5;
+/// How far a track slides when it changes.
+const SONG: f32 = 16.0;
 const GLYPH: Font = Font::icon(16.0);
 const LARGE: Font = Font::icon(18.0);
 
@@ -78,7 +82,7 @@ mod glyph {
     pub const SKIP: &str = "\u{F8AD}";
     pub const MUSIC: &str = "\u{EC4F}";
     pub const MUTED: &str = "\u{E74F}";
-    pub const VOLUME: [&str; 4] = ["\u{E992}", "\u{E993}", "\u{E994}", "\u{E995}"];
+    pub const VOLUME: [&str; 3] = ["\u{E993}", "\u{E994}", "\u{E995}"];
     pub const SPEAKERS: &str = "\u{E7F5}";
     pub const HEADPHONES: &str = "\u{E7F6}";
     pub const MONITOR: &str = "\u{E7F4}";
@@ -191,6 +195,24 @@ pub struct Pointer {
     pub focus: Option<Action>,
 }
 
+/// How much an area is lit by the mouse, on its way in and out. Both from 0 to 1.
+#[derive(Clone, Copy, Debug)]
+pub struct Glow {
+    pub action: Action,
+    pub hover: f32,
+    pub press: f32,
+}
+
+/// One track gives its place to another.
+#[derive(Clone, Copy)]
+pub struct Change<'a> {
+    pub before: Option<&'a Track>,
+    /// From 0 to 1.
+    pub done: f32,
+    /// Only the cover is new.
+    pub same: bool,
+}
+
 /// Everything that can be on and off. The window animates each of them from 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flag {
@@ -209,10 +231,13 @@ pub enum Flag {
     Light,
     Together,
     Sun,
+    /// One more wave at the speaker, and one more.
+    Louder,
+    Loudest,
 }
 
 impl Flag {
-    pub const COUNT: usize = Kind::ALL.len() + 13;
+    pub const COUNT: usize = Kind::ALL.len() + 15;
 
     pub fn index(self) -> usize {
         let after = |i| Kind::ALL.len() + i;
@@ -231,6 +256,8 @@ impl Flag {
             Self::Light => after(10),
             Self::Together => after(11),
             Self::Sun => after(12),
+            Self::Louder => after(13),
+            Self::Loudest => after(14),
         }
     }
 }
@@ -251,6 +278,7 @@ pub struct State<'a> {
     pub settings: &'a Settings,
     pub sound: &'a Sound,
     pub track: Option<&'a Track>,
+    pub change: Option<Change<'a>>,
     /// Seconds.
     pub position: f64,
     pub network: &'a Network,
@@ -285,6 +313,7 @@ pub struct Sheet<'a> {
     pub theme: &'a Theme,
     pub lang: Lang,
     pub pointer: Pointer,
+    pub glow: &'a [Glow],
     /// While the window goes from one page to another, it is not as tall as the page wants.
     pub height: f32,
     pub scroll: f32,
@@ -296,8 +325,11 @@ struct Page<'a> {
     t: &'a Theme,
     lang: Lang,
     pointer: Pointer,
+    glow: &'a [Glow],
     height: f32,
     scroll: f32,
+    /// How far the whole page is shifted.
+    sideways: f32,
     hits: Vec<Hit>,
 }
 
@@ -329,20 +361,30 @@ fn ink(t: &Theme, accent: bool) -> (Color, Color) {
 
 impl<'a> Page<'a> {
     fn new(c: &'a mut Canvas, sheet: Sheet<'a>) -> Self {
-        let Sheet { theme: t, lang, pointer, height, scroll } = sheet;
-        Self { c, t, lang, pointer, height, scroll, hits: Vec::new() }
+        let Sheet { theme: t, lang, pointer, glow, height, scroll } = sheet;
+        let sideways = c.shift;
+        Self { c, t, lang, pointer, glow, height, scroll, sideways, hits: Vec::new() }
     }
 
-    fn hovered(&self, action: Action) -> bool {
-        self.pointer.hover == Some(action)
+    /// How much an area is under the mouse and how much it is pressed.
+    fn lit(&self, action: Action) -> (f32, f32) {
+        match self.glow.iter().find(|g| g.action == action) {
+            Some(glow) => (glow.hover, glow.press),
+            None => {
+                let here = self.pointer.hover == Some(action);
+                (here as u8 as f32, (here && self.pointer.pressed) as u8 as f32)
+            }
+        }
     }
 
-    /// Highlights an area under the mouse and takes the clicks.
+    /// Highlights an area under the mouse and takes the clicks. Pressed, it gives way a little.
     fn button(&mut self, rect: Rect, radius: f32, action: Action) {
         self.hits.push(Hit { rect, action });
-        if self.hovered(action) {
-            let color = if self.pointer.pressed { self.t.pressed } else { self.t.hover };
-            self.c.fill(rect, radius, color);
+        let (hover, press) = self.lit(action);
+        if hover > 0.0 {
+            let give = GIVE * press;
+            let color = self.t.hover.mix(self.t.pressed, press).fade(hover);
+            self.c.fill(rect.inflate(-give), radius - give, color);
         }
         self.focus(rect, radius, action);
     }
@@ -353,9 +395,14 @@ impl<'a> Page<'a> {
         }
     }
 
-    fn icon_button(&mut self, icon: &str, (x, y): (f32, f32), action: Action, color: Color) {
+    fn icon_button(&mut self, icon: &str, at: (f32, f32), action: Action, color: Color) {
+        self.icon_switch([icon; 2], 1.0, at, action, color);
+    }
+
+    /// A button whose picture changes. `turned` from 0 to 1.
+    fn icon_switch(&mut self, icons: [&str; 2], turned: f32, (x, y): (f32, f32), action: Action, color: Color) {
         self.button(Rect::new(x - 17.0, y - 17.0, 34.0, 34.0), 17.0, action);
-        self.c.text(icon, GLYPH, x, y, Align::Center, color);
+        switch(self.c, icons, turned, GLYPH, (x, y), color);
     }
 
     fn card(&mut self, rect: Rect) {
@@ -366,15 +413,16 @@ impl<'a> Page<'a> {
     }
 
     /// A round button. `on` from 0 to 1.
-    fn round(&mut self, icon: &str, (x, y): (f32, f32), size: f32, on: f32, action: Action) {
+    fn round(&mut self, icons: [&str; 2], (x, y): (f32, f32), size: f32, on: f32, action: Action) {
         let t = self.t;
         let rect = Rect::new(x - size / 2.0, y - size / 2.0, size, size);
-        self.c.fill(rect, size / 2.0, off(t).mix(t.accent, on));
+        let shape = rect.inflate(-GIVE * self.lit(action).1);
+        self.c.fill(shape, shape.h / 2.0, off(t).mix(t.accent, on));
         if contrast(t) {
-            self.c.stroke(rect, size / 2.0, 1.0, t.line);
+            self.c.stroke(shape, shape.h / 2.0, 1.0, t.line);
         }
         self.button(rect, size / 2.0, action);
-        self.c.text(icon, LARGE, x, y, Align::Center, t.text.mix(t.on_accent, on));
+        switch(self.c, icons, on, LARGE, (x, y), t.text.mix(t.on_accent, on));
     }
 
     fn line(&mut self, text: &str, font: Font, (x, y): (f32, f32), room: f32, color: Color) {
@@ -412,9 +460,12 @@ impl<'a> Page<'a> {
         if contrast(&t) {
             self.c.stroke(track, 12.0, 1.0, t.line);
         }
-        let r = if self.hovered(action) { 9.0 } else { 8.0 };
+        let (hover, press) = self.lit(action);
+        let r = 8.0 + hover;
         let x = track.x + 12.0 + 18.0 * on;
-        self.c.fill(Rect::new(x - r, y - r, 2.0 * r, 2.0 * r), r, t.muted.mix(t.on_accent, on));
+        // Pressed, the knob reaches for the other side.
+        let (left, right) = (x - r - 3.0 * press * on, x + r + 3.0 * press * (1.0 - on));
+        self.c.fill(Rect::new(left, y - r, right - left, 2.0 * r), r, t.muted.mix(t.on_accent, on));
         self.focus(track, 12.0, action);
     }
 
@@ -447,10 +498,11 @@ impl<'a> Page<'a> {
         let hits = std::mem::take(&mut self.hits);
         let scroll = self.scroll;
         // The canvas is taken out for a moment to be handed to the closure as a part of the page.
-        let (t, lang, pointer, height) = (self.t, self.lang, self.pointer, self.height);
+        let (t, lang, pointer, glow, height) = (self.t, self.lang, self.pointer, self.glow, self.height);
         let mut inner = Vec::new();
         self.c.clipped(area, |c| {
-            let mut p = Page { c, t, lang, pointer, height, scroll, hits: Vec::new() };
+            let sideways = c.shift;
+            let mut p = Page { c, t, lang, pointer, glow, height, scroll, sideways, hits: Vec::new() };
             draw(&mut p, HEADER - scroll);
             inner = p.hits;
         });
@@ -499,6 +551,11 @@ impl<'a> Page<'a> {
                     on_color,
                 );
             }
+            Icon::Layers(layers) => {
+                for (icon, share) in layers.into_iter().filter(|(_, share)| *share > 0.0) {
+                    self.c.text(icon, LARGE, r.x + radius, middle, Align::Center, on_color.fade(share));
+                }
+            }
             Icon::Image(image) => {
                 let size = image.width as f32 / self.c.scale;
                 let place =
@@ -507,7 +564,7 @@ impl<'a> Page<'a> {
             }
             Icon::Sun(level) => icons::sun(self.c, (r.x + radius, middle), r.h * 0.56, level / 100.0, on_color),
         }
-        let number = self.lang.percentage(s.number);
+        let number = self.lang.percentage(s.level);
         let room = r.w - r.h - 14.0 - 12.0 - self.c.measure(&number, SMALL);
         let name = shortened(self.c.gfx(), s.name, SMALL, room).into_owned();
         // The texts are half on the filled part and half beside it, and each half needs its own color.
@@ -527,6 +584,8 @@ impl<'a> Page<'a> {
 
 enum Icon<'a> {
     Glyph(&'a str),
+    /// Pictures on top of each other and how much of each is seen.
+    Layers([(&'a str, f32); 4]),
     Image(&'a Image),
     Sun(f32),
 }
@@ -534,14 +593,28 @@ enum Icon<'a> {
 struct Slide<'a> {
     icon: Icon<'a>,
     name: &'a str,
-    /// What the slider shows and what the number says.
     level: f32,
-    number: f32,
     muted: f32,
     accent: bool,
     held: Held,
     action: Action,
     mute: Action,
+}
+
+/// One picture goes, another comes. In the middle both are whole: what they share doesn't blink.
+fn leaving(t: f32) -> f32 {
+    (2.0 - 2.0 * t).min(1.0)
+}
+
+fn coming(t: f32) -> f32 {
+    (2.0 * t).min(1.0)
+}
+
+fn switch(c: &mut Canvas, icons: [&str; 2], turned: f32, font: Font, (x, y): (f32, f32), color: Color) {
+    let shares = if icons[0] == icons[1] { [0.0, 1.0] } else { [leaving(turned), coming(turned)] };
+    for (icon, share) in icons.into_iter().zip(shares).filter(|(_, share)| *share > 0.0) {
+        c.text(icon, font, x, y, Align::Center, color.fade(share));
+    }
 }
 
 fn segment(gfx: &Gfx, name: &str) -> f32 {
@@ -671,26 +744,26 @@ pub fn peek_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
 
 fn volume(p: &mut Page, s: &State, y: f32) {
     let r = Rect::new(PAD, y, INNER, SLIDER);
-    let Some(volume) = s.sound.volume else {
+    if s.sound.volume.is_none() {
         p.c.fill(r, SLIDER / 2.0, off(p.t));
         p.c.text(p.lang.no_output, SMALL, WIDTH / 2.0, y + SLIDER / 2.0, Align::Center, p.t.muted);
         return;
-    };
-    let icon = match volume.level.round() as u32 {
-        _ if volume.muted => glyph::MUTED,
-        0 => glyph::VOLUME[0],
-        1..34 => glyph::VOLUME[1],
-        34..67 => glyph::VOLUME[2],
-        _ => glyph::VOLUME[3],
-    };
+    }
+    let (muted, louder, loudest) = (s.on(Flag::Muted), s.on(Flag::Louder), s.on(Flag::Loudest));
+    let heard = leaving(muted);
+    let icon = Icon::Layers([
+        (glyph::VOLUME[0], heard * leaving(louder)),
+        (glyph::VOLUME[1], heard * coming(louder) * leaving(loudest)),
+        (glyph::VOLUME[2], heard * coming(loudest)),
+        (glyph::MUTED, coming(muted)),
+    ]);
     p.slider(
         r,
         Slide {
-            icon: Icon::Glyph(icon),
+            icon,
             name: "",
             level: s.level,
-            number: volume.level,
-            muted: s.on(Flag::Muted),
+            muted,
             accent: s.settings.accent,
             held: s.held,
             action: Action::Level,
@@ -700,15 +773,19 @@ fn volume(p: &mut Page, s: &State, y: f32) {
 }
 
 fn microphone(p: &mut Page, s: &State, y: f32) {
-    let Some(volume) = s.sound.microphone else { return };
+    let muted = s.on(Flag::Button(Kind::Microphone));
     p.slider(
         Rect::new(PAD, y, INNER, SLIDER),
         Slide {
-            icon: Icon::Glyph(if volume.muted { glyph::MICROPHONE_OFF } else { glyph::MICROPHONE }),
+            icon: Icon::Layers([
+                (glyph::MICROPHONE, leaving(muted)),
+                (glyph::MICROPHONE_OFF, coming(muted)),
+                ("", 0.0),
+                ("", 0.0),
+            ]),
             name: "",
             level: s.microphone,
-            number: volume.level,
-            muted: s.on(Flag::Button(Kind::Microphone)),
+            muted,
             accent: s.settings.accent,
             held: s.held,
             action: Action::MicrophoneLevel,
@@ -749,26 +826,30 @@ fn player(p: &mut Page, s: &State, y: f32) {
     let Some(track) = s.track else { return };
     let t = p.t;
     let r = Rect::new(PAD, y, INNER, PLAYER);
+    let whole = p.c.opacity;
+    let Change { before, done, same } = s.change.unwrap_or(Change { before: None, done: 1.0, same: true });
+    if before.is_none() {
+        // Nothing was here, so all of it comes at once.
+        p.c.opacity *= done;
+    }
     p.card(r);
-    if let Some(cover) = track.cover.as_ref().filter(|_| !contrast(t)) {
-        p.c.fill(r, RADIUS, cover.tint.fade(if t.dark { 0.30 } else { 0.22 }));
-    }
-    let art = Rect::new(p.c.snap(r.x + 14.0), p.c.snap(y + 14.0), COVER, COVER);
-    match &track.cover {
-        Some(cover) => p.c.image(&cover.image, art, 12.0),
-        None => {
-            p.c.fill(art, 12.0, off(t));
-            p.c.text(glyph::MUSIC, Font::icon(22.0), art.x + COVER / 2.0, art.y + COVER / 2.0, Align::Center, t.muted);
-        }
-    }
     let several = track.players > 1;
-    let (x, room) = (art.x + COVER + 12.0, r.w - COVER - 40.0 - if several { 34.0 } else { 0.0 });
-    p.button(Rect::new(art.x - 6.0, art.y - 6.0, room + COVER + 24.0, COVER + 12.0), 14.0, Action::ShowPlayer);
-    let artist = !track.artist.is_empty();
-    let middle = art.y + COVER / 2.0;
-    p.line(&track.title, BODY.bold(), (x, middle - if artist { 10.0 } else { 0.0 }), room, t.text);
-    if artist {
-        p.line(&track.artist, SMALL, (x, middle + 10.0), room, t.muted);
+    let middle = y + 14.0 + COVER / 2.0;
+    let room = r.w - COVER - 40.0 - if several { 34.0 } else { 0.0 };
+    let button = Rect::new(r.x + 8.0, y + 8.0, room + COVER + 24.0, COVER + 12.0);
+    p.button(button, 14.0, Action::ShowPlayer);
+    match before {
+        // The old one leaves to the left, the new one comes from the right.
+        Some(before) if !same => {
+            song(p, before, r, room, (1.0 - done, -SONG * done));
+            song(p, track, r, room, (done, SONG * (1.0 - done)));
+        }
+        Some(before) => {
+            art(p, before, r, 1.0 - done);
+            art(p, track, r, done);
+            words(p, track, r, room);
+        }
+        None => song(p, track, r, room, (1.0, 0.0)),
     }
     if several {
         p.icon_button(glyph::TURN, (r.x + r.w - 26.0, middle), Action::Turn, t.text);
@@ -781,21 +862,13 @@ fn player(p: &mut Page, s: &State, y: f32) {
         None => WIDTH / 2.0 - 40.0,
     };
     let dim = |on: bool| if on { t.text } else { t.faint };
-    let toggle = if track.playing { glyph::PAUSE } else { glyph::PLAY };
-    for (i, (icon, action, on)) in [
-        (glyph::PREVIOUS, Action::Previous, track.previous),
-        (toggle, Action::PlayPause, true),
-        (glyph::SKIP, Action::Next, track.next),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        p.icon_button(icon, (from + 40.0 * i as f32, y), action, dim(on));
-    }
+    p.icon_button(glyph::PREVIOUS, (from, y), Action::Previous, dim(track.previous));
+    p.icon_switch([glyph::PLAY, glyph::PAUSE], s.on(Flag::Playing), (from + 40.0, y), Action::PlayPause, t.text);
+    p.icon_button(glyph::SKIP, (from + 80.0, y), Action::Next, dim(track.next));
     if let Some(length) = track.length {
         let (x, w) = SEEK;
-        let thick =
-            if track.seekable && (p.hovered(Action::Seek) || s.held.action == Some(Action::Seek)) { 6.0 } else { 4.0 };
+        let held = if s.held.action == Some(Action::Seek) { s.held.grip } else { 0.0 };
+        let thick = if track.seekable { 4.0 + 2.0 * p.lit(Action::Seek).0.max(held) } else { 4.0 };
         let line = Rect::new(x, y - thick / 2.0, w, thick);
         p.c.fill(line, thick / 2.0, t.faint);
         let part = (s.position / length).clamp(0.0, 1.0) as f32;
@@ -806,6 +879,48 @@ fn player(p: &mut Page, s: &State, y: f32) {
             p.hits.push(Hit { rect: Rect::new(x - 4.0, y - 12.0, w + 8.0, 24.0), action: Action::Seek });
             p.focus(line, thick / 2.0, Action::Seek);
         }
+    }
+    p.c.opacity = whole;
+}
+
+/// A track with some opacity and a shift to the side.
+fn song(p: &mut Page, track: &Track, r: Rect, room: f32, (seen, shift): (f32, f32)) {
+    let before = (p.c.opacity, p.c.shift);
+    (p.c.opacity, p.c.shift) = (before.0 * seen, before.1 + shift);
+    art(p, track, r, 1.0);
+    words(p, track, r, room);
+    (p.c.opacity, p.c.shift) = before;
+}
+
+/// The cover, and its color on the whole card.
+fn art(p: &mut Page, track: &Track, r: Rect, seen: f32) {
+    let t = p.t;
+    let before = (p.c.opacity, p.c.shift);
+    p.c.opacity *= seen;
+    let place = Rect::new(p.c.snap(r.x + 14.0), p.c.snap(r.y + 14.0), COVER, COVER);
+    if let Some(cover) = track.cover.as_ref().filter(|_| !contrast(t)) {
+        // The card itself stays where it is.
+        p.c.shift = p.sideways;
+        p.c.fill(r, RADIUS, cover.tint.fade(if t.dark { 0.30 } else { 0.22 }));
+        p.c.shift = before.1;
+    }
+    match &track.cover {
+        Some(cover) => p.c.image(&cover.image, place, 12.0),
+        None => {
+            p.c.fill(place, 12.0, off(t));
+            let (x, y) = (place.x + COVER / 2.0, place.y + COVER / 2.0);
+            p.c.text(glyph::MUSIC, Font::icon(22.0), x, y, Align::Center, t.muted);
+        }
+    }
+    p.c.opacity = before.0;
+}
+
+fn words(p: &mut Page, track: &Track, r: Rect, room: f32) {
+    let (x, middle) = (r.x + 14.0 + COVER + 12.0, r.y + 14.0 + COVER / 2.0);
+    let artist = !track.artist.is_empty();
+    p.line(&track.title, BODY.bold(), (x, middle - if artist { 10.0 } else { 0.0 }), room, p.t.text);
+    if artist {
+        p.line(&track.artist, SMALL, (x, middle + 10.0), room, p.t.muted);
     }
 }
 
@@ -863,7 +978,7 @@ fn tile(p: &mut Page, (x, y): (f32, f32), icon: &str, on: f32, (name, state): (&
     let room = r.x + r.w - text - 10.0;
     p.line(name, BODY.bold(), (text, y + TILE / 2.0 - 9.0), room, t.text);
     p.line(state, CAPTION, (text, y + TILE / 2.0 + 10.0), room, t.muted);
-    p.round(icon, (x + 30.0, y + TILE / 2.0), 40.0, on, actions.0);
+    p.round([icon; 2], (x + 30.0, y + TILE / 2.0), 40.0, on, actions.0);
 }
 
 // The round buttons.
@@ -898,8 +1013,8 @@ fn buttons(p: &mut Page, s: &State, y: f32, height: f32) {
     for (i, kind) in s.settings.buttons.iter().enumerate() {
         let at = cell(i, count, y, name);
         let on = s.on(Flag::Button(*kind));
-        let (icon, caption) = face(*kind, p.lang, on > 0.5);
-        p.round(icon, at, ROUND, on, Action::Button(*kind));
+        let ((off, caption), (on_icon, _)) = (face(*kind, p.lang, false), face(*kind, p.lang, true));
+        p.round([off, on_icon], at, ROUND, on, Action::Button(*kind));
         if s.settings.captions {
             p.c.text(caption, TINY, at.0, at.1 + ROUND / 2.0 + 12.0, Align::Center, p.t.muted);
         }
@@ -967,7 +1082,7 @@ pub fn sound_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
 
 fn program(p: &mut Page, s: &State, i: usize, app: &audio::App, y: f32) {
     let icon = match &app.icon {
-        _ if app.volume.muted => Icon::Glyph(glyph::MUTED),
+        _ if app.volume.silent() => Icon::Glyph(glyph::MUTED),
         Some(image) => Icon::Image(image),
         None if app.path.is_empty() => Icon::Glyph(glyph::SYSTEM),
         None => Icon::Glyph(glyph::MUSIC),
@@ -978,8 +1093,7 @@ fn program(p: &mut Page, s: &State, i: usize, app: &audio::App, y: f32) {
             icon,
             name: if app.path.is_empty() { p.lang.system_sounds } else { &app.name },
             level: app.volume.level,
-            number: app.volume.level,
-            muted: app.volume.muted as u8 as f32,
+            muted: app.volume.silent() as u8 as f32,
             accent: s.settings.accent,
             held: s.held,
             action: Action::App(i),
@@ -1163,7 +1277,7 @@ pub fn buttons_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
         // Whatever it flies over must not shine through.
         let sheet = t.solid().sheet;
         p.c.fill(Rect::new(at.0 - 24.0, at.1 - 24.0, ROUND + 4.0, ROUND + 4.0), ROUND / 2.0 + 2.0, sheet);
-        p.round(face(kind, lang, false).0, at, ROUND, 0.0, Action::Edit(kind));
+        p.round([face(kind, lang, false).0; 2], at, ROUND, 0.0, Action::Edit(kind));
     }
     p.hits
 }
@@ -1172,7 +1286,7 @@ fn edited(p: &mut Page, kind: Kind, at: (f32, f32), chosen: bool) {
     let (icon, caption) = face(kind, p.lang, false);
     let opacity = p.c.opacity;
     p.c.opacity = if chosen { opacity } else { opacity * 0.6 };
-    p.round(icon, at, ROUND, 0.0, Action::Edit(kind));
+    p.round([icon; 2], at, ROUND, 0.0, Action::Edit(kind));
     p.c.text(caption, TINY, at.0, at.1 + ROUND / 2.0 + 12.0, Align::Center, p.t.muted);
     p.c.opacity = opacity;
 }
@@ -1219,7 +1333,7 @@ mod tests {
     fn flags_have_places_of_their_own() {
         let mut seen: Vec<_> = Kind::ALL.map(|k| Flag::Button(k).index()).to_vec();
         seen.extend([Flag::Bluetooth, Flag::Network, Flag::Muted, Flag::Playing, Flag::Player].map(Flag::index));
-        seen.extend([Flag::Light, Flag::Together, Flag::Sun].map(Flag::index));
+        seen.extend([Flag::Light, Flag::Together, Flag::Sun, Flag::Louder, Flag::Loudest].map(Flag::index));
         seen.extend([Flag::Microphone, Flag::Captions, Flag::Keys, Flag::Tray, Flag::Autostart].map(Flag::index));
         seen.sort();
         assert_eq!(seen, (0..Flag::COUNT).collect::<Vec<_>>());

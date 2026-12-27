@@ -22,6 +22,7 @@ use barkit::theme::Theme;
 use cover::Cover;
 use light::Lights;
 use std::cell::RefCell;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 use windows::Win32::Foundation::*;
@@ -70,6 +71,9 @@ const PRESS_MS: f32 = 140.0;
 const WHEEL_MS: f32 = 140.0;
 const RELEASE_MS: f32 = 320.0;
 const SCROLL_MS: f32 = 140.0;
+/// The light goes out slower than it comes.
+const LEAVE_MS: f32 = 220.0;
+const SONG_MS: f32 = 320.0;
 /// How far one notch of the wheel moves a page.
 const SCROLL: f32 = 72.0;
 const MARGIN: f32 = 12.0;
@@ -156,6 +160,8 @@ struct App {
     lights: Lights,
     sound: Sound,
     track: Option<Track>,
+    /// The one that is leaving, and whether only its cover is.
+    song: (Option<Track>, bool, Tween),
     network: Network,
     bluetooth: Bluetooth,
     states: States,
@@ -165,6 +171,8 @@ struct App {
     keys: Option<Keys>,
     tray: Tray,
     cover: Option<Cover>,
+    /// The taskbar is on the move.
+    settling: bool,
     radio_watch: Option<RadioWatch>,
     /// The rest of a notch: touchpads send the wheel in small pieces.
     notches: i32,
@@ -209,6 +217,8 @@ struct App {
     /// The window has to be drawn again.
     stale: bool,
     pointer: Pointer,
+    /// What the mouse is on and what it has just left: hover and press.
+    glow: Vec<(Action, Tween, Tween)>,
     captured: Option<Action>,
     hits: Vec<Hit>,
 }
@@ -270,6 +280,7 @@ pub fn run(store: Store) -> Result<()> {
             lights: Lights::new(hub, news),
             sound: Sound::default(),
             track: None,
+            song: (None, true, Tween::at(1.0)),
             network: Network::default(),
             bluetooth: Bluetooth::default(),
             states: States::default(),
@@ -278,6 +289,7 @@ pub fn run(store: Store) -> Result<()> {
             keys: None,
             tray: Tray::new(news),
             cover: None,
+            settling: false,
             radio_watch: None,
             notches: 0,
             flyout,
@@ -306,6 +318,7 @@ pub fn run(store: Store) -> Result<()> {
             moving: Moving::default(),
             stale: false,
             pointer: Pointer::default(),
+            glow: Vec::new(),
             captured: None,
             hits: Vec::new(),
         };
@@ -314,6 +327,7 @@ pub fn run(store: Store) -> Result<()> {
         // The first window has to know everything as well.
         let scale = Taskbar::find().map_or(1.0, |b| b.scale);
         app.from.audio.send(audio::Command::Icons(ui::icon_pixels(scale)));
+        app.from.audio.send(audio::Command::Watch(false));
         app.from.audio.send(audio::Command::Devices);
         app.from.media.send(media::Command::Cover(ui::cover_pixels(scale)));
         app.look();
@@ -400,7 +414,7 @@ impl App {
             }
         }
         if let Some(track) = self.from.media.news() {
-            self.track = track;
+            self.change_track(track);
             if self.track.is_none() && matches!(self.captured, Some(Action::Seek)) {
                 (self.captured, self.seeking) = (None, None);
             }
@@ -415,12 +429,27 @@ impl App {
         if let Some(states) = self.from.switches.news() {
             self.states = states;
         }
-        if let Some(zone) = self.tray.news() {
-            self.place_cover(zone);
+        if let Some(icons) = self.tray.news() {
+            self.found(icons);
         }
         self.receive_lights();
         self.sync_flags(TOGGLE_MS);
         self.stale = true;
+    }
+
+    /// One track slides out, the next one in. A cover comes later than the names, and only it fades then.
+    fn change_track(&mut self, track: Option<Track>) {
+        let names = |t: &Option<Track>| t.as_ref().map(|t| (t.title.clone(), t.artist.clone()));
+        let cover = |t: &Option<Track>| t.as_ref().and_then(|t| t.cover.as_ref().map(Arc::as_ptr));
+        let same = names(&self.track) == names(&track);
+        let news = !same || cover(&self.track) != cover(&track);
+        let before = std::mem::replace(&mut self.track, track);
+        // While the names slide, a new cover simply joins them.
+        if news && self.canvas.is_some() && !(same && self.song.2.running()) {
+            let mut done = Tween::at(0.0);
+            done.go(1.0, SONG_MS);
+            self.song = (before, same, done);
+        }
     }
 
     /// Whether a thing is on.
@@ -439,7 +468,9 @@ impl App {
             Flag::Sun => s.sun,
             Flag::Bluetooth => self.bluetooth.on == Some(true),
             Flag::Network => self.network.reach != network::Reach::None,
-            Flag::Muted => self.sound.volume.is_some_and(|v| v.muted),
+            Flag::Muted => self.sound.volume.is_some_and(|v| v.silent()),
+            Flag::Louder => self.sound.volume.is_some_and(|v| v.level >= 34.0),
+            Flag::Loudest => self.sound.volume.is_some_and(|v| v.level >= 67.0),
             Flag::Playing => self.track.as_ref().is_some_and(|t| t.playing),
             Flag::Player => s.player,
             Flag::Microphone => s.microphone,
@@ -453,7 +484,7 @@ impl App {
     fn sync_flags(&mut self, ms: f32) {
         let rest = [Flag::Bluetooth, Flag::Network, Flag::Muted, Flag::Playing, Flag::Player];
         let more = [Flag::Microphone, Flag::Captions, Flag::Keys, Flag::Tray, Flag::Autostart];
-        let lights = [Flag::Light, Flag::Together, Flag::Sun];
+        let lights = [Flag::Light, Flag::Together, Flag::Sun, Flag::Louder, Flag::Loudest];
         for flag in Kind::ALL.map(Flag::Button).into_iter().chain(rest).chain(more).chain(lights) {
             let to = self.on(flag) as u8 as f32;
             let tween = &mut self.flags[flag.index()];
@@ -510,6 +541,15 @@ impl App {
         self.tray.ask(&bar);
     }
 
+    /// The clock area has moved, and the icons move with it: they are looked for at once and again when all is quiet.
+    fn layout_changed(&mut self) {
+        if !std::mem::replace(&mut self.settling, true) {
+            self.look_around();
+        }
+        self.recall_place();
+        self.look_around_soon();
+    }
+
     fn look_around_soon(&self) {
         self.set_timer(TIMER_AROUND, AROUND_MS);
     }
@@ -541,7 +581,8 @@ impl App {
         (self.pointer, self.captured, self.carried) = (Pointer::default(), None, None);
         (self.grip, self.pull, self.held, self.seeking) = (Tween::at(0.0), Tween::at(0.0), None, None);
         (self.level, self.microphone) = (Tween::at(self.level.target()), Tween::at(self.microphone.target()));
-        self.then = None;
+        (self.song, self.then) = ((None, true, Tween::at(1.0)), None);
+        self.glow.clear();
         self.autostart = STARTUP.enabled();
         self.sync_flags(0.0);
         self.make_canvas();
@@ -680,6 +721,11 @@ impl App {
             settings: &self.store.settings,
             sound: &self.sound,
             track: self.track.as_ref(),
+            change: self.song.2.running().then(|| ui::Change {
+                before: self.song.0.as_ref(),
+                done: self.song.2.value(),
+                same: self.song.1,
+            }),
             position: self.seeking.unwrap_or_else(|| self.track.as_ref().map_or(0.0, Track::position)),
             network: &self.network,
             bluetooth: &self.bluetooth,
@@ -763,7 +809,13 @@ impl App {
         let mut hits = Vec::new();
         let theme = if self.backdrop { self.theme } else { self.theme.solid() };
         let lang = self.store.settings.lang();
-        let sheet = ui::Sheet { theme: &theme, lang, pointer: self.pointer, height, scroll: self.scroll.value() };
+        let glow: Vec<_> = self
+            .glow
+            .iter()
+            .map(|(action, hover, press)| ui::Glow { action: *action, hover: hover.value(), press: press.value() })
+            .collect();
+        let sheet =
+            ui::Sheet { theme: &theme, lang, pointer: self.pointer, glow: &glow, height, scroll: self.scroll.value() };
         canvas.paint(theme.sheet, |c| {
             let draw = |c: &mut Canvas, page| match page {
                 Page::Peek => ui::peek_page(c, sheet, &state),
@@ -804,12 +856,14 @@ impl App {
     }
 
     fn moving(&self) -> Moving {
-        let page = [self.turn, self.height, self.grip, self.pull, self.scroll, self.level, self.microphone];
+        let page =
+            [self.turn, self.height, self.grip, self.pull, self.scroll, self.level, self.microphone, self.song.2];
+        let glow = self.glow.iter().any(|(_, hover, press)| hover.running() || press.running());
         Moving {
             window: self.open.running(),
             page: self.canvas.is_some()
-                && (page.iter().chain(&self.flags).any(Tween::running) || self.lights.monitors.moving()),
-            cover: self.cover.as_ref().is_some_and(|c| c.moving() || self.lights.monitors.moving()),
+                && (glow || page.iter().chain(&self.flags).any(Tween::running) || self.lights.monitors.moving()),
+            cover: self.cover.as_ref().is_some_and(Cover::moving),
         }
     }
 
@@ -828,6 +882,10 @@ impl App {
             if now.page || before.page || stale {
                 self.paint_flyout();
             }
+        }
+        if !now.page {
+            self.song.0 = None;
+            self.glow.retain(|(_, hover, _)| hover.target() > 0.0);
         }
         if now.cover || before.cover || now.page || stale {
             self.paint_cover();
@@ -1032,6 +1090,7 @@ impl App {
         (self.before, self.page) = (self.page, page);
         self.pointer.focus = self.pointer.focus.map(|_| focus);
         self.pointer.hover = None;
+        self.light_up();
         self.scroll = Tween::at(0.0);
         self.count_seconds();
         self.stale = true;
@@ -1154,6 +1213,19 @@ impl App {
         if (self.pointer.hover, self.pointer.pressed) != (hover, pressed) {
             (self.pointer.hover, self.pointer.pressed) = (hover, pressed);
             self.stale = true;
+        }
+        self.light_up();
+    }
+
+    fn light_up(&mut self) {
+        let Pointer { hover, pressed, .. } = self.pointer;
+        if let Some(action) = hover.filter(|a| self.glow.iter().all(|g| g.0 != *a)) {
+            self.glow.push((action, Tween::at(0.0), Tween::at(0.0)));
+        }
+        for (action, light, press) in &mut self.glow {
+            let here = hover == Some(*action);
+            light.go(here as u8 as f32, if here { HOVER_MS } else { LEAVE_MS });
+            press.go((here && pressed) as u8 as f32, if pressed { HOVER_MS } else { LEAVE_MS });
         }
     }
 
@@ -1354,7 +1426,7 @@ unsafe extern "system" fn hub_proc(window: HWND, msg: u32, wparam: WPARAM, lpara
         WM_NEWS => app.receive(),
         WM_KEYS => app.toggle(Page::Main),
         WM_OPEN => app.show(Page::Main),
-        WM_LAYOUT => app.look_around_soon(),
+        WM_LAYOUT => app.layout_changed(),
         WM_BEHIND => app.look_behind_soon(),
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             app.close();
@@ -1363,7 +1435,10 @@ unsafe extern "system" fn hub_proc(window: HWND, msg: u32, wparam: WPARAM, lpara
         }
         WM_TIMER => match wparam.0 {
             TIMER_PEEK => app.peek_over(),
-            TIMER_AROUND => app.look_around(),
+            TIMER_AROUND => {
+                app.settling = false;
+                app.look_around();
+            }
             TIMER_SECOND => app.stale = true,
             TIMER_SCHEDULE => app.tick(),
             TIMER_BEHIND => app.look_behind(),

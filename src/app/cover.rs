@@ -4,7 +4,7 @@ use super::*;
 use crate::monitors::Talk;
 use crate::network::Reach;
 use crate::tray::{Icons, Zone};
-use crate::ui::{Sun, Veil};
+use crate::ui::{Patch, Sign, Veil};
 use barkit::gfx::Color;
 use windows::Win32::Graphics::Gdi::*;
 
@@ -12,6 +12,10 @@ const COVER_CLASS: PCWSTR = w!("QuickBar.Cover");
 
 /// Windows move with an animation, and the taskbar shows a blurred picture of what is behind it.
 const BEHIND_MS: u32 = 400;
+/// One icon turns into another.
+const TURN_MS: f32 = 200.0;
+/// How many places of the icons are remembered.
+const PLACES: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Half {
@@ -27,12 +31,21 @@ pub(super) struct Cover {
     start: i32,
     hooks: Vec<HWINEVENTHOOK>,
     canvas: Option<Canvas>,
-    hover: [Tween; 2],
+    hover: Tween,
+    press: Tween,
+    sun: Tween,
+    low: Tween,
+    silence: Tween,
     pressed: bool,
-    /// The color of the taskbar on both sides of the network icon.
-    behind: Option<[Color; 2]>,
+    /// The mouse is over it.
+    inside: bool,
+    /// Where the icons were for every place of the clock area. A bell or a program that hides moves them back
+    /// and forth, and the way back is known at once.
+    places: Vec<(i32, Icons)>,
+    /// The colors of the taskbar on both sides of the network icon and of the sound icon.
+    behind: Option<[[Color; 2]; 2]>,
     /// What it shows now, to draw only what has changed.
-    drawn: Option<([f32; 2], bool, Option<bool>)>,
+    drawn: Option<[f32; 5]>,
 }
 
 impl Drop for Cover {
@@ -51,7 +64,7 @@ impl Drop for Cover {
 
 impl Cover {
     pub fn moving(&self) -> bool {
-        self.hover.iter().any(Tween::running)
+        [self.hover, self.press, self.sun, self.low, self.silence].iter().any(Tween::running)
     }
 
     /// Where the half with the brightness ends.
@@ -62,13 +75,10 @@ impl Cover {
         }
     }
 
-    fn turn(&mut self, half: Option<Half>) {
-        for (tween, of) in self.hover.iter_mut().zip([Half::Light, Half::Sound]) {
-            let to = (half == Some(of)) as u8 as f32;
-            if tween.target() != to {
-                tween.go(to, HOVER_MS);
-            }
-        }
+    fn touch(&mut self, hover: bool, pressed: bool) {
+        self.pressed = pressed;
+        self.hover.go(hover as u8 as f32, if hover { HOVER_MS } else { LEAVE_MS });
+        self.press.go(pressed as u8 as f32, if pressed { HOVER_MS } else { LEAVE_MS });
     }
 }
 
@@ -85,9 +95,36 @@ pub(super) fn register(instance: HINSTANCE, cursor: HCURSOR) {
 }
 
 impl App {
+    /// UI Automation has answered where the icons are.
+    pub(super) fn found(&mut self, icons: Option<Icons>) {
+        let Some(cover) = &mut self.cover else { return };
+        let moved = cover.icons != icons;
+        if self.settling {
+            // The answer may be from the middle of the way.
+            if moved {
+                self.tray.ask(&cover.bar);
+            }
+        } else if let Some(icons) = icons {
+            cover.places.retain(|(at, _)| *at != cover.bar.tray_at);
+            cover.places.insert(0, (cover.bar.tray_at, icons));
+            cover.places.truncate(PLACES);
+        }
+        self.place_cover(icons);
+    }
+
+    /// The icons go where they were the last time, without waiting for the answer.
+    pub(super) fn recall_place(&mut self) {
+        let Some(bar) = Taskbar::find() else { return };
+        let Some(cover) = self.cover.as_mut().filter(|c| c.bar.window == bar.window) else { return };
+        cover.bar = bar;
+        let known = cover.places.iter().find(|(at, _)| *at == bar.tray_at).map(|(_, icons)| *icons);
+        if known.is_some() && known != cover.icons {
+            self.place_cover(known);
+        }
+    }
+
     pub(super) fn place_cover(&mut self, icons: Option<Icons>) {
         let Some(cover) = &mut self.cover else { return };
-        let same = cover.icons == icons;
         cover.icons = icons;
         // Without the icons there is nothing to cover, and their own clicks must go through.
         let Some(icons) = icons.filter(|_| !cover.bar.vertical()) else {
@@ -99,9 +136,7 @@ impl App {
         if cover.canvas.as_ref().is_none_or(|c| (c.width, c.height, c.scale) != (w, h, cover.bar.scale)) {
             cover.canvas = Canvas::new(&self.gfx, w, h, cover.bar.scale).ok();
         }
-        if !same {
-            cover.behind = None;
-        }
+        // The colors of the old place do until the new ones are known.
         cover.drawn = None;
         let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
         let _ = unsafe { SetWindowPos(cover.window, Some(HWND_TOP), cover.start, 0, w, h, flags) };
@@ -129,52 +164,64 @@ impl App {
     }
 
     pub(super) fn paint_cover(&mut self) {
-        let light = self.sunny();
         // Trouble with the network has to be seen: then Windows shows its own icon.
         let online = self.network.reach == Reach::Internet;
-        let level = light.filter(|_| online).and_then(|i| self.lights.monitors.list()[i].face());
-        let low = level.map(|level| level < 50.0);
+        let level = self.sunny().filter(|_| online).and_then(|i| self.lights.monitors.list()[i].face());
+        let silent = self.sound.volume.is_some_and(|v| v.silent() && !v.muted);
         let opened = self.whole();
         let Some(cover) = &mut self.cover else { return };
-        let split = if light.is_some() { cover.split() } else { 0 };
-        let Some(canvas) = &mut cover.canvas else { return };
+        let (Some(canvas), Some(icons)) = (&mut cover.canvas, cover.icons) else { return };
+        let known = cover.behind.is_some();
+        cover.sun.go((known && level.is_some()) as u8 as f32, TURN_MS);
+        cover.silence.go((known && silent) as u8 as f32, TURN_MS);
+        if let Some(level) = level {
+            cover.low.go((level < 50.0) as u8 as f32, TURN_MS);
+        }
         // The button stays highlighted while the window is open.
-        let hover = if opened { [1.0; 2] } else { cover.hover.map(|t| t.value()) };
-        let low = low.filter(|_| cover.behind.is_some());
-        let now = Some((hover, cover.pressed, low));
-        if cover.drawn == now {
+        if opened {
+            cover.hover.go(1.0, HOVER_MS);
+        } else if !cover.inside {
+            cover.hover.go(0.0, LEAVE_MS);
+        }
+        let now = [cover.hover, cover.press, cover.sun, cover.low, cover.silence].map(|t| t.value());
+        if cover.drawn == Some(now) {
             return;
         }
-        cover.drawn = now;
-        let icon = cover.icons.and_then(|i| i.network);
-        let sun = low.zip(icon).zip(cover.behind).map(|((low, icon), behind)| {
+        cover.drawn = Some(now);
+        let [hover, press, sun, low, silence] = now;
+        let patch = |sign, seen, icon: Option<Zone>, side: usize| {
+            let (icon, behind) = (icon?, cover.behind?[side]);
             let icon = Zone { start: icon.start - cover.start, end: icon.end - cover.start };
-            Sun { low, icon, behind }
-        });
-        let veil = Veil { hover, pressed: cover.pressed, split, sun };
+            Some(Patch { sign, seen, icon, behind })
+        };
+        let patches =
+            [patch(Sign::Sun(low), sun, icons.network, 0), patch(Sign::Silence, silence, Some(icons.sound), 1)];
         // The mouse goes through what is fully transparent, so there is always a little of something.
-        canvas.paint(Color::hex(0x000000, 1.5 / 255.0), |c| ui::veil(c, &self.theme, veil));
+        canvas.paint(Color::hex(0x000000, 1.5 / 255.0), |c| {
+            ui::veil(c, &self.theme, Veil { hover, press, patches });
+        });
         let _ = canvas.present_layered(cover.window);
     }
 
     /// Many events in a row make one look.
     pub(super) fn look_behind_soon(&self) {
-        if self.sunny().is_some() {
+        if self.cover.as_ref().is_some_and(|c| c.icons.is_some()) {
             self.set_timer(TIMER_BEHIND, BEHIND_MS);
         }
     }
 
-    /// Looks what color the taskbar has now next to the network icon.
+    /// Looks what color the taskbar has now next to the icons.
     pub(super) fn look_behind(&mut self) {
         self.stop_timer(TIMER_BEHIND);
         let opened = self.whole();
         let Some(cover) = &mut self.cover else { return };
-        let Some(icon) = cover.icons.and_then(|i| i.network) else { return };
+        let Some(icons) = cover.icons else { return };
         // The highlight would get into the picture.
-        if opened || cover.hover.iter().any(|t| t.value() > 0.0) {
+        if opened || cover.hover.value() > 0.0 {
             return;
         }
-        let Some(behind) = beside(cover, icon) else { return };
+        let Some(sound) = beside(cover, icons.sound) else { return };
+        let behind = [icons.network.and_then(|icon| beside(cover, icon)).unwrap_or(sound), sound];
         if cover.behind != Some(behind) {
             (cover.behind, cover.drawn) = (Some(behind), None);
             self.paint_cover();
@@ -290,8 +337,14 @@ pub(super) fn attach(bar: Taskbar) -> Option<Cover> {
         start: 0,
         hooks: hooks.into_iter().filter(|h| !h.is_invalid()).collect(),
         canvas: None,
-        hover: [Tween::at(0.0); 2],
+        hover: Tween::at(0.0),
+        press: Tween::at(0.0),
+        sun: Tween::at(0.0),
+        low: Tween::at(0.0),
+        silence: Tween::at(0.0),
         pressed: false,
+        inside: false,
+        places: Vec::new(),
         behind: None,
         drawn: None,
     })
@@ -323,28 +376,34 @@ unsafe extern "system" fn cover_proc(window: HWND, msg: u32, wparam: WPARAM, lpa
         });
         LRESULT(0)
     };
-    let press = |app: &mut App, down: bool| app.cover.as_mut().is_some_and(|c| std::mem::replace(&mut c.pressed, down));
+    let press = |app: &mut App, down: bool| {
+        app.cover.as_mut().is_some_and(|c| {
+            let before = c.pressed;
+            c.touch(c.hover.target() > 0.0, down);
+            before
+        })
+    };
     match msg {
         // A click doesn't take the focus from what is open.
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_MOUSEMOVE => {
-            return on_cover(&|app, half| {
+            return on_cover(&|app, _| {
                 let Some(cover) = &mut app.cover else { return };
-                if cover.hover.iter().all(|t| t.target() == 0.0) {
+                cover.touch(true, cover.pressed);
+                if !std::mem::replace(&mut cover.inside, true) {
                     track_leave(window);
                     // The buttons of the monitor could have been used.
                     if let Some(i) = app.sunny() {
                         app.check(Some(i));
                     }
                 }
-                app.cover.iter_mut().for_each(|c| c.turn(Some(half)));
             });
         }
         WM_MOUSELEAVE => {
             return on_cover(&|app, _| {
                 if let Some(cover) = &mut app.cover {
-                    cover.pressed = false;
-                    cover.turn(None);
+                    cover.inside = false;
+                    cover.touch(false, false);
                 }
                 app.look_behind_soon();
             });

@@ -16,7 +16,7 @@ use quickbar::network::{Network, Reach};
 use quickbar::screens::{Dial, Screen};
 use quickbar::settings::{Kind, Settings};
 use quickbar::tray::Zone;
-use quickbar::ui::{self, Action, Charge, Flag, Held, Hit, Pointer, Sheet, State, Sun, Veil};
+use quickbar::ui::{self, Action, Change, Charge, Flag, Held, Hit, Patch, Pointer, Sheet, Sign, State, Veil};
 use shared::{Picture, save};
 use std::path::Path;
 use std::sync::Arc;
@@ -114,6 +114,7 @@ impl World {
             Flag::Button(Kind::Night),
             Flag::Light,
             Flag::Sun,
+            Flag::Louder,
         ] {
             flags[on.index()] = 1.0;
         }
@@ -176,6 +177,7 @@ impl World {
             settings: &self.settings,
             sound: &self.sound,
             track: self.track.as_ref(),
+            change: None,
             position: self.position,
             network: &self.network,
             bluetooth: &self.bluetooth,
@@ -195,17 +197,20 @@ impl World {
 }
 
 /// The icons of Windows with what lies over them.
-fn veil(gfx: &Gfx, theme: &Theme, blur: u32, hover: [f32; 2], online: bool) -> Canvas {
+fn veil(gfx: &Gfx, theme: &Theme, blur: u32, (hover, sun, silence): (f32, f32, f32)) -> Canvas {
     let size = |v: f32| (v * SCALE) as i32;
     let mut c = Canvas::new(gfx, size(60.0), size(48.0), SCALE).unwrap();
-    let behind = Color::hex(blur, 1.0);
-    c.paint(behind, |c| {
+    let behind = [Color::hex(blur, 1.0); 2];
+    c.paint(behind[0], |c| {
         for (glyph, x) in [("\u{E839}", 16.0), ("\u{E995}", 44.0)] {
             c.text(glyph, Font::icon(16.0), x, 24.0, Align::Center, theme.text);
         }
-        let icon = Zone { start: size(4.0), end: size(28.0) };
-        let sun = online.then_some(Sun { low: false, icon, behind: [behind; 2] });
-        ui::veil(c, theme, Veil { hover, pressed: false, split: size(30.0), sun });
+        let zone = |from, to| Zone { start: size(from), end: size(to) };
+        let patches = [
+            Some(Patch { sign: Sign::Sun(0.0), seen: sun, icon: zone(4.0, 28.0), behind }),
+            Some(Patch { sign: Sign::Silence, seen: silence, icon: zone(32.0, 56.0), behind }),
+        ];
+        ui::veil(c, theme, Veil { hover, press: 0.0, patches });
     });
     c
 }
@@ -219,7 +224,7 @@ fn page(gfx: &Gfx, theme: &Theme, blur: u32, lang: Lang, height: f32, pointer: P
     let size = |v: f32| (v * SCALE).round() as i32;
     let height = height.min(ui::MOST);
     let mut c = Canvas::new(gfx, size(ui::WIDTH), size(height), SCALE).unwrap();
-    c.paint(back, |c| drop(draw(c, Sheet { theme, lang, pointer, height, scroll: 0.0 })));
+    c.paint(back, |c| drop(draw(c, Sheet { theme, lang, pointer, glow: &[], height, scroll: 0.0 })));
     c
 }
 
@@ -248,6 +253,7 @@ fn main() -> windows::core::Result<()> {
         w.settings.captions = false;
         w.settings.accent = true;
         w.flags = [0.0; Flag::COUNT];
+        w.flags[Flag::Muted.index()] = 1.0;
         w.network = Network::default();
         w.bluetooth.on = Some(false);
         w.sound.volume = Some(Volume { level: 0.0, muted: false });
@@ -258,6 +264,7 @@ fn main() -> windows::core::Result<()> {
         w.monitors = monitors(&[("DELL U2723QE", Some(72.0)), ("LG ULTRAGEAR", Some(40.0)), ("HP 24es", Some(5.0))]);
         w.charge = Charge::HandUntil(18 * 60);
         w.flags = [1.0; Flag::COUNT];
+        w.flags[Flag::Playing.index()] = 0.0;
         w.sound.volume = Some(Volume { level: 100.0, muted: true });
         w.network = Network { name: "Ethernet 2".into(), reach: Reach::Local, bars: None, wifi: None };
         let track = w.track.as_mut().unwrap();
@@ -305,13 +312,13 @@ fn main() -> windows::core::Result<()> {
         }
         let s = State { charge: Charge::Schedule, ..whole.state() };
         all.push(("glow".into(), draw(ui::PEEK, none, &|c, sheet| ui::glow_page(c, sheet, &s))));
-        for (name, hover, online) in [
-            ("icons", [0.0; 2], true),
-            ("icons-hover", [1.0, 0.0], true),
-            ("icons-open", [1.0; 2], true),
-            ("icons-offline", [0.0, 1.0], false),
+        for (name, look) in [
+            ("icons", (0.0, 1.0, 0.0)),
+            ("icons-hover", (1.0, 1.0, 0.0)),
+            ("icons-silent", (0.0, 1.0, 1.0)),
+            ("icons-offline", (0.0, 0.0, 0.0)),
         ] {
-            all.push((name.into(), veil(&gfx, &theme, blur, hover, online)));
+            all.push((name.into(), veil(&gfx, &theme, blur, look)));
         }
         let s = whole.state();
         all.push(("peek".into(), draw(ui::PEEK, none, &|c, sheet| ui::peek_page(c, sheet, &s))));
@@ -319,6 +326,11 @@ fn main() -> windows::core::Result<()> {
         all.push(("pulled".into(), draw(ui::PEEK, none, &|c, sheet| ui::peek_page(c, sheet, &held))));
         let focus = Pointer { hover: Some(Action::Networks), pressed: false, focus: Some(Action::Mute) };
         all.push(("focus".into(), draw(ui::main_height(&s), focus, &|c, sheet| ui::main_page(c, sheet, &s))));
+        // The track in the middle of a change, with a button pressed.
+        let before = full.track.as_ref();
+        let change = State { change: Some(Change { before, done: 0.4, same: false }), ..s };
+        let press = Pointer { hover: Some(Action::Button(Kind::Night)), pressed: true, focus: None };
+        all.push(("change".into(), draw(ui::main_height(&s), press, &|c, sheet| ui::main_page(c, sheet, &change))));
         all.push(("sound".into(), draw(ui::sound_height(&s), none, &|c, sheet| ui::sound_page(c, sheet, &s))));
         all.push(("devices".into(), draw(ui::devices_height(&s), none, &|c, sheet| ui::devices_page(c, sheet, &s))));
         all.push(("settings".into(), draw(ui::SETTINGS_HEIGHT, none, &|c, sheet| ui::settings_page(c, sheet, &s))));

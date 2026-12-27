@@ -58,6 +58,13 @@ pub struct Sound {
     pub apps: Vec<App>,
 }
 
+impl Volume {
+    /// Nothing is heard: muted, or turned down to zero.
+    pub fn silent(&self) -> bool {
+        self.muted || self.level.round() <= 0.0
+    }
+}
+
 impl Sound {
     pub fn device(&self) -> Option<&Device> {
         self.output.and_then(|i| self.outputs.get(i))
@@ -66,7 +73,7 @@ impl Sound {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
-    /// The window has opened or closed: changes are followed only while somebody looks at them.
+    /// The window has opened or closed. While it is closed only the volume is followed, the taskbar shows it.
     Watch(bool),
     /// How many pixels an icon of a program takes.
     Icons(i32),
@@ -141,6 +148,8 @@ fn squeeze(commands: Vec<Command>) -> Vec<Command> {
 struct Desk {
     own: Sender<Command>,
     devices: IMMDeviceEnumerator,
+    /// Somebody looks at the window.
+    open: bool,
     watch: Option<(IMMNotificationClient, Vec<(IAudioEndpointVolume, IAudioEndpointVolumeCallback)>)>,
     /// Names and icons of programs: reading them from the exe takes longer than everything else.
     known: BTreeMap<String, (String, Option<Image>)>,
@@ -151,15 +160,15 @@ struct Desk {
 impl Desk {
     fn new(own: Sender<Command>) -> Result<Self> {
         let devices = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
-        Ok(Self { own, devices, watch: None, known: BTreeMap::new(), icon: 24, sound: Sound::default() })
+        Ok(Self { own, devices, open: false, watch: None, known: BTreeMap::new(), icon: 24, sound: Sound::default() })
     }
 
     fn serve(&mut self, commands: &Receiver<Command>, tell: impl Fn(&Sound) -> bool) {
         while let Ok(first) = commands.recv() {
             let all = squeeze(std::iter::once(first).chain(commands.try_iter()).collect());
-            let whole = all
-                .iter()
-                .any(|c| matches!(c, Command::Devices | Command::Output(_) | Command::Input(_) | Command::Watch(true)));
+            let moved = all.contains(&Command::Devices);
+            let whole = all.iter().any(|c| matches!(c, Command::Output(_) | Command::Input(_) | Command::Watch(true)))
+                || moved && (self.open || self.sound.outputs.is_empty());
             let programs = all.iter().any(|c| matches!(c, Command::App(..) | Command::ToggleApp(_)));
             for command in all {
                 // A device may go away at any moment, then there is simply nothing to do.
@@ -175,6 +184,8 @@ impl Desk {
                 self.look();
             } else if programs {
                 self.read_apps();
+            } else if moved {
+                self.follow();
             }
             self.read_volumes();
             if (whole || before != self.sound) && !tell(&self.sound) {
@@ -189,7 +200,10 @@ impl Desk {
         let nobody = std::ptr::null();
         unsafe {
             match command {
-                Command::Watch(on) => self.follow(on),
+                Command::Watch(open) => {
+                    self.open = open;
+                    self.follow();
+                }
                 Command::Icons(size) => {
                     if std::mem::replace(&mut self.icon, size) != size {
                         self.known.clear();
@@ -237,7 +251,8 @@ impl Desk {
         unsafe { self.devices.GetDefaultAudioEndpoint(flow, eMultimedia) }
     }
 
-    fn follow(&mut self, on: bool) {
+    /// Listens to the devices that are the default ones now.
+    fn follow(&mut self) {
         unsafe {
             if let Some((client, volumes)) = self.watch.take() {
                 let _ = self.devices.UnregisterEndpointNotificationCallback(&client);
@@ -245,18 +260,17 @@ impl Desk {
                     let _ = volume.UnregisterControlChangeNotify(&callback);
                 }
             }
-            if on {
-                let client: IMMNotificationClient = Ear(self.own.clone()).into();
-                let _ = self.devices.RegisterEndpointNotificationCallback(&client);
-                let listen = |flow| -> Result<_> {
-                    let volume: IAudioEndpointVolume = self.default(flow)?.Activate(CLSCTX_ALL, None)?;
-                    let callback: IAudioEndpointVolumeCallback = Ear(self.own.clone()).into();
-                    volume.RegisterControlChangeNotify(&callback)?;
-                    Ok((volume, callback))
-                };
-                let volumes = [eRender, eCapture].into_iter().filter_map(|flow| listen(flow).ok()).collect();
-                self.watch = Some((client, volumes));
-            }
+            let client: IMMNotificationClient = Ear(self.own.clone()).into();
+            let _ = self.devices.RegisterEndpointNotificationCallback(&client);
+            let listen = |flow| -> Result<_> {
+                let volume: IAudioEndpointVolume = self.default(flow)?.Activate(CLSCTX_ALL, None)?;
+                let callback: IAudioEndpointVolumeCallback = Ear(self.own.clone()).into();
+                volume.RegisterControlChangeNotify(&callback)?;
+                Ok((volume, callback))
+            };
+            let flows: &[EDataFlow] = if self.open { &[eRender, eCapture] } else { &[eRender] };
+            let volumes = flows.iter().filter_map(|flow| listen(*flow).ok()).collect();
+            self.watch = Some((client, volumes));
         }
     }
 
@@ -266,7 +280,7 @@ impl Desk {
         (self.sound.inputs, self.sound.input) = self.list(eCapture).unwrap_or_default();
         if self.watch.is_some() {
             // The volume has to be listened to on the device that is the default one now.
-            self.follow(true);
+            self.follow();
         }
         self.sound.apps = self.apps().unwrap_or_default();
     }
@@ -510,6 +524,13 @@ mod tests {
         // What Windows gives back after 40.
         assert_eq!([stepped(39.999, 5.0), stepped(40.001, -5.0)], [45.0, 35.0]);
         assert_eq!([stepped(98.0, 5.0), stepped(3.0, -5.0), stepped(100.0, 5.0)], [100.0, 0.0, 100.0]);
+    }
+
+    #[test]
+    fn zero_is_as_silent_as_muted() {
+        let silent = |level, muted| Volume { level, muted }.silent();
+        assert_eq!([silent(0.0, false), silent(0.4, false), silent(50.0, true)], [true; 3]);
+        assert!(!silent(1.0, false));
     }
 
     #[test]
