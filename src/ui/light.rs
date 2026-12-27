@@ -1,7 +1,6 @@
 //! Everything about the brightness: the icon on the taskbar, the sliders, the schedule and the settings of it.
 
 use super::*;
-use crate::icons;
 use crate::monitors::{Monitor, Talk};
 use crate::schedule::{Curve, DAY, GRID, LEVELS, Point};
 use crate::tray::Zone;
@@ -9,7 +8,7 @@ use crate::tray::Zone;
 // ---------------------------------------------------------------- over the icons of Windows
 
 /// The icons of Windows are this big.
-const SUN: f32 = 18.0;
+const ICON: f32 = 16.0;
 
 /// What lies over the network and sound icons.
 #[derive(Clone, Copy)]
@@ -25,11 +24,19 @@ pub struct Veil {
 
 #[derive(Clone, Copy)]
 pub struct Sun {
-    pub level: f32,
+    /// Short rays, for the lower half of the brightness.
+    pub low: bool,
     /// The icon under it, in pixels.
     pub icon: Zone,
     /// The taskbar on both sides of the icon.
     pub behind: [Color; 2],
+}
+
+/// The size of the sun. A ray one pixel thick needs its middle in the middle of a pixel, or it spreads over two
+/// and turns gray. So with odd rays the size in pixels is odd too.
+fn sharp(scale: f32) -> f32 {
+    let (size, ray) = ((ICON * scale).round() as i32, scale.round() as i32);
+    (size + (size + ray) % 2) as f32 / scale
 }
 
 pub fn veil(c: &mut Canvas, t: &Theme, v: Veil) {
@@ -45,14 +52,21 @@ pub fn veil(c: &mut Canvas, t: &Theme, v: Veil) {
         }
     }
     let (split, color) = (v.split as f32 / scale, if v.pressed { t.pressed } else { t.hover });
-    for (hover, x, end) in [(v.hover[0], 0.0, split), (v.hover[1], split, w)] {
+    // While the window is open both halves are lit, and that is one button without a seam.
+    let halves = match v.hover {
+        [light, sound] if light == sound => [(0.0, 0.0, 0.0), (sound, 0.0, w)],
+        [light, sound] => [(light, 0.0, split), (sound, split, w)],
+    };
+    for (hover, x, end) in halves {
         if hover > 0.0 && end > x {
             c.fill(Rect::new(x, 4.0, end - x, h - 8.0), 4.0, color.fade(hover));
         }
     }
     if let Some(sun) = v.sun {
         let middle = (sun.icon.start + sun.icon.end) as f32 / 2.0 / scale;
-        icons::sun(c, (middle, h / 2.0), SUN, sun.level / 100.0, t.text);
+        // From the font of Windows: next to the sound any other sun looks blurred and heavy.
+        let icon = if sun.low { glyph::LOW_SUN } else { glyph::SUN };
+        c.text(icon, Font::icon(sharp(scale)), middle, h / 2.0, Align::Center, t.text);
     }
 }
 
@@ -308,5 +322,12 @@ mod tests {
             check(lang.chart_hint, CAPTION, whole);
         }
         assert!(wide.is_empty(), "{wide:#?}");
+    }
+
+    #[test]
+    fn rays_of_the_sun_fall_on_whole_pixels() {
+        for (scale, pixels) in [(1.0, 17.0), (1.25, 21.0), (1.5, 24.0), (2.0, 32.0), (3.0, 49.0)] {
+            assert_eq!((sharp(scale) * scale).round(), pixels, "{scale}");
+        }
     }
 }

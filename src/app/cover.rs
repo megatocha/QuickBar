@@ -32,7 +32,7 @@ pub(super) struct Cover {
     /// The color of the taskbar on both sides of the network icon.
     behind: Option<[Color; 2]>,
     /// What it shows now, to draw only what has changed.
-    drawn: Option<([f32; 2], bool, Option<f32>)>,
+    drawn: Option<([f32; 2], bool, Option<bool>)>,
 }
 
 impl Drop for Cover {
@@ -133,22 +133,23 @@ impl App {
         // Trouble with the network has to be seen: then Windows shows its own icon.
         let online = self.network.reach == Reach::Internet;
         let level = light.filter(|_| online).and_then(|i| self.lights.monitors.list()[i].face());
+        let low = level.map(|level| level < 50.0);
         let opened = self.whole();
         let Some(cover) = &mut self.cover else { return };
         let split = if light.is_some() { cover.split() } else { 0 };
         let Some(canvas) = &mut cover.canvas else { return };
         // The button stays highlighted while the window is open.
         let hover = if opened { [1.0; 2] } else { cover.hover.map(|t| t.value()) };
-        let level = level.filter(|_| cover.behind.is_some());
-        let now = Some((hover, cover.pressed, level));
+        let low = low.filter(|_| cover.behind.is_some());
+        let now = Some((hover, cover.pressed, low));
         if cover.drawn == now {
             return;
         }
         cover.drawn = now;
         let icon = cover.icons.and_then(|i| i.network);
-        let sun = level.zip(icon).zip(cover.behind).map(|((level, icon), behind)| {
+        let sun = low.zip(icon).zip(cover.behind).map(|((low, icon), behind)| {
             let icon = Zone { start: icon.start - cover.start, end: icon.end - cover.start };
-            Sun { level, icon, behind }
+            Sun { low, icon, behind }
         });
         let veil = Veil { hover, pressed: cover.pressed, split, sun };
         // The mouse goes through what is fully transparent, so there is always a little of something.

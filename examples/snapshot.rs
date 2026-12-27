@@ -204,7 +204,7 @@ fn veil(gfx: &Gfx, theme: &Theme, blur: u32, hover: [f32; 2], online: bool) -> C
             c.text(glyph, Font::icon(16.0), x, 24.0, Align::Center, theme.text);
         }
         let icon = Zone { start: size(4.0), end: size(28.0) };
-        let sun = online.then_some(Sun { level: 72.0, icon, behind: [behind; 2] });
+        let sun = online.then_some(Sun { low: false, icon, behind: [behind; 2] });
         ui::veil(c, theme, Veil { hover, pressed: false, split: size(30.0), sun });
     });
     c
@@ -305,9 +305,12 @@ fn main() -> windows::core::Result<()> {
         }
         let s = State { charge: Charge::Schedule, ..whole.state() };
         all.push(("glow".into(), draw(ui::PEEK, none, &|c, sheet| ui::glow_page(c, sheet, &s))));
-        for (name, hover, online) in
-            [("icons", [0.0; 2], true), ("icons-hover", [1.0, 0.0], true), ("icons-offline", [0.0, 1.0], false)]
-        {
+        for (name, hover, online) in [
+            ("icons", [0.0; 2], true),
+            ("icons-hover", [1.0, 0.0], true),
+            ("icons-open", [1.0; 2], true),
+            ("icons-offline", [0.0, 1.0], false),
+        ] {
             all.push((name.into(), veil(&gfx, &theme, blur, hover, online)));
         }
         let s = whole.state();

@@ -62,6 +62,8 @@ const GLYPH: Font = Font::icon(16.0);
 const LARGE: Font = Font::icon(18.0);
 
 mod glyph {
+    pub const SUN: &str = "\u{E706}";
+    pub const LOW_SUN: &str = "\u{EC8A}";
     pub const SETTINGS: &str = "\u{E713}";
     pub const BACK: &str = "\u{E72B}";
     pub const NEXT: &str = "\u{E76C}";
