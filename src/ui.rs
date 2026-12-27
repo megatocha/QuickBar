@@ -11,9 +11,8 @@ use crate::lang::{Lang, fill};
 use crate::media::Track;
 use crate::monitors::Monitor;
 use crate::network::{Network, Reach};
-use crate::settings::{Kind, Look, STEPS, Settings};
+use crate::settings::{Kind, STEPS, Settings};
 use barkit::gfx::{Align, Canvas, Color, Font, Gfx, Image, Rect};
-use barkit::neighbors::Moves;
 use barkit::theme::Theme;
 use std::borrow::Cow;
 
@@ -101,9 +100,6 @@ mod glyph {
     pub const GAMEPAD: &str = "\u{E7FC}";
     pub const CLOCK: &str = "\u{E823}";
     pub const RESUME: &str = "\u{E72C}";
-    pub const RIGHT: &str = "\u{E72A}";
-    pub const UP: &str = "\u{E74A}";
-    pub const DOWN: &str = "\u{E74B}";
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -159,11 +155,8 @@ pub enum Action {
     // The brightness.
     LightSlider,
     Together,
-    Widget,
-    Look(Look),
-    Corner(bool),
-    /// Changes places with the widget of another program: with the one on the right or below, or with the opposite one.
-    Move(bool),
+    /// The sun in place of the network icon.
+    SunIcon,
     /// Gives the brightness back to the schedule.
     Resume,
     /// The chart: a click adds a point.
@@ -213,7 +206,7 @@ pub enum Flag {
     Autostart,
     Light,
     Together,
-    Widget,
+    Sun,
 }
 
 impl Flag {
@@ -235,7 +228,7 @@ impl Flag {
             Self::Autostart => after(9),
             Self::Light => after(10),
             Self::Together => after(11),
-            Self::Widget => after(12),
+            Self::Sun => after(12),
         }
     }
 }
@@ -267,8 +260,6 @@ pub struct State<'a> {
     /// The monitor with the window.
     pub own: usize,
     pub charge: Charge,
-    /// Whom the widget can change places with.
-    pub moves: Option<Moves>,
     /// The minute of the day, and how Windows writes one.
     pub clock: f32,
     pub tell: fn(u32) -> String,
@@ -625,7 +616,7 @@ fn blocks(s: &State) -> Vec<(Block, f32)> {
         all.extend(sliders(s).into_iter().rev().map(|i| (Block::Light(i), SLIDER)));
     }
     all.push((Block::Volume, SLIDER));
-    // On a small screen something has to go: other monitors first, their own taskbars have widgets.
+    // On a small screen something has to go: other monitors first.
     let spare = |(block, _): &(Block, f32)| match block {
         Block::Light(i) => *i != s.own,
         _ => false,
@@ -1226,7 +1217,7 @@ mod tests {
     fn flags_have_places_of_their_own() {
         let mut seen: Vec<_> = Kind::ALL.map(|k| Flag::Button(k).index()).to_vec();
         seen.extend([Flag::Bluetooth, Flag::Network, Flag::Muted, Flag::Playing, Flag::Player].map(Flag::index));
-        seen.extend([Flag::Light, Flag::Together, Flag::Widget].map(Flag::index));
+        seen.extend([Flag::Light, Flag::Together, Flag::Sun].map(Flag::index));
         seen.extend([Flag::Microphone, Flag::Captions, Flag::Keys, Flag::Tray, Flag::Autostart].map(Flag::index));
         seen.sort();
         assert_eq!(seen, (0..Flag::COUNT).collect::<Vec<_>>());

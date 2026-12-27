@@ -128,15 +128,8 @@ texts! {
     light_slider,
     /// One slider moves all monitors.
     together,
-    widget,
-    look,
-    look_percent,
-    look_icon,
-    look_slider,
-    position,
-    on_the_left,
-    by_the_clock,
-    order,
+    /// The brightness stands on the taskbar in place of an icon of Windows.
+    sun,
     settings,
     buttons,
     buttons_hint,

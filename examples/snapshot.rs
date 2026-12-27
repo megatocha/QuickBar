@@ -5,8 +5,7 @@
 #[path = "shared/mod.rs"]
 mod shared;
 
-use barkit::gfx::{Canvas, Color, Gfx, Image, Rect};
-use barkit::neighbors::Moves;
+use barkit::gfx::{Align, Canvas, Color, Font, Gfx, Image, Rect};
 use barkit::theme::Theme;
 use quickbar::audio::{App, Device as Output, Form, Sound, Volume};
 use quickbar::bluetooth::{Bluetooth, Device, Kind as DeviceKind, Link};
@@ -15,8 +14,9 @@ use quickbar::media::{Cover, Track};
 use quickbar::monitors::Monitors;
 use quickbar::network::{Network, Reach};
 use quickbar::screens::{Dial, Screen};
-use quickbar::settings::{Kind, Look, Settings};
-use quickbar::ui::{self, Action, Bar, Charge, Face, Flag, Held, Hit, Pointer, Press, Sheet, State};
+use quickbar::settings::{Kind, Settings};
+use quickbar::tray::Zone;
+use quickbar::ui::{self, Action, Charge, Flag, Held, Hit, Pointer, Sheet, State, Sun, Veil};
 use shared::{Picture, save};
 use std::path::Path;
 use std::sync::Arc;
@@ -113,7 +113,7 @@ impl World {
             Flag::Tray,
             Flag::Button(Kind::Night),
             Flag::Light,
-            Flag::Widget,
+            Flag::Sun,
         ] {
             flags[on.index()] = 1.0;
         }
@@ -184,7 +184,6 @@ impl World {
             monitors: self.monitors.list(),
             own: 0,
             charge: self.charge,
-            moves: Some(Moves { sides: [true, false], vertical: false }),
             clock: 15.4 * 60.0,
             tell: |minute| format!("{}:{:02}", minute / 60, minute % 60),
             room: self.room,
@@ -195,19 +194,20 @@ impl World {
     }
 }
 
-/// The widget in all its looks: calm, under the mouse and with a monitor that doesn't answer.
-fn widgets(gfx: &Gfx, theme: &Theme, blur: u32, lang: Lang) -> Canvas {
-    let (bar, height) = (Bar { thickness: 48.0, vertical: false }, 48.0 * SCALE);
-    let mut row = Canvas::new(gfx, (ui::WIDTH * SCALE) as i32, height as i32, SCALE).unwrap();
-    row.paint(Color::hex(blur, 1.0), |c| {
-        for (i, look) in Look::ALL.into_iter().enumerate() {
-            let states = [(Some(72.0), 0.0), (Some(72.0), 1.0), (None, 0.0)];
-            let (level, hover) = states[i];
-            c.shift = 12.0 + 112.0 * i as f32;
-            ui::widget(c, theme, lang, Face { level, look, accent: false }, bar, Press { hover, down: false });
+/// The icons of Windows with what lies over them.
+fn veil(gfx: &Gfx, theme: &Theme, blur: u32, hover: [f32; 2], online: bool) -> Canvas {
+    let size = |v: f32| (v * SCALE) as i32;
+    let mut c = Canvas::new(gfx, size(60.0), size(48.0), SCALE).unwrap();
+    let behind = Color::hex(blur, 1.0);
+    c.paint(behind, |c| {
+        for (glyph, x) in [("\u{E839}", 16.0), ("\u{E995}", 44.0)] {
+            c.text(glyph, Font::icon(16.0), x, 24.0, Align::Center, theme.text);
         }
+        let icon = Zone { start: size(4.0), end: size(28.0) };
+        let sun = online.then_some(Sun { level: 72.0, icon, behind: [behind; 2] });
+        ui::veil(c, theme, Veil { hover, pressed: false, split: size(30.0), sun });
     });
-    row
+    c
 }
 
 type Draw<'a> = &'a dyn Fn(&mut Canvas, Sheet) -> Vec<Hit>;
@@ -255,7 +255,6 @@ fn main() -> windows::core::Result<()> {
     let full = with(&|w| {
         w.settings.microphone = true;
         w.settings.buttons = Kind::ALL.to_vec();
-        w.settings.look = Look::Slider;
         w.monitors = monitors(&[("DELL U2723QE", Some(72.0)), ("LG ULTRAGEAR", Some(40.0)), ("HP 24es", Some(5.0))]);
         w.charge = Charge::HandUntil(18 * 60);
         w.flags = [1.0; Flag::COUNT];
@@ -272,8 +271,8 @@ fn main() -> windows::core::Result<()> {
     });
     let few = with(&|w| {
         w.monitors = monitors(&[("DELL U2723QE", None)]);
-        w.settings.widget = false;
-        w.flags[Flag::Widget.index()] = 0.0;
+        w.settings.tray = false;
+        w.flags[Flag::Tray.index()] = 0.0;
         w.settings.buttons = vec![Kind::Dark, Kind::Capture, Kind::Awake];
         w.sound.volume = None;
         w.bluetooth = Bluetooth::default();
@@ -306,7 +305,11 @@ fn main() -> windows::core::Result<()> {
         }
         let s = State { charge: Charge::Schedule, ..whole.state() };
         all.push(("glow".into(), draw(ui::PEEK, none, &|c, sheet| ui::glow_page(c, sheet, &s))));
-        all.push(("widgets".into(), widgets(&gfx, &theme, blur, lang)));
+        for (name, hover, online) in
+            [("icons", [0.0; 2], true), ("icons-hover", [1.0, 0.0], true), ("icons-offline", [0.0, 1.0], false)]
+        {
+            all.push((name.into(), veil(&gfx, &theme, blur, hover, online)));
+        }
         let s = whole.state();
         all.push(("peek".into(), draw(ui::PEEK, none, &|c, sheet| ui::peek_page(c, sheet, &s))));
         let held = State { held: Held { action: Some(Action::Level), grip: 1.0, pull: 0.8 }, level: 100.0, ..s };

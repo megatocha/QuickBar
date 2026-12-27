@@ -40,21 +40,6 @@ impl Kind {
     }
 }
 
-/// What the widget with the brightness shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Look {
-    #[default]
-    Percent,
-    Icon,
-    /// A small thick slider.
-    Slider,
-}
-
-impl Look {
-    pub const ALL: [Self; 3] = [Self::Percent, Self::Icon, Self::Slider];
-    const KEYS: [&str; 3] = ["percent", "icon", "slider"];
-}
-
 /// How much one notch of the wheel changes.
 pub const STEPS: [u32; 4] = [1, 2, 5, 10];
 
@@ -77,13 +62,8 @@ pub struct Settings {
     pub tray: bool,
     /// Sliders of the brightness in the window.
     pub light: bool,
-    /// The widget with the brightness on the taskbar.
-    pub widget: bool,
-    pub look: Look,
-    /// At the far end of the taskbar and not by the clock.
-    pub corner: bool,
-    /// The number in the row of widgets of different programs, see `barkit::neighbors::Rank`. BudsBar begins with 10.
-    pub order: u32,
+    /// The brightness in place of the network icon.
+    pub sun: bool,
     /// One slider moves all monitors.
     pub together: bool,
     pub scheduled: bool,
@@ -103,10 +83,7 @@ impl Default for Settings {
             keys: true,
             tray: true,
             light: true,
-            widget: true,
-            look: Look::default(),
-            corner: false,
-            order: 20,
+            sun: true,
             together: false,
             scheduled: false,
             curve: Curve::default(),
@@ -206,10 +183,7 @@ impl Store {
         line("win_a", yes(s.keys));
         line("tray", yes(s.tray));
         line("brightness", yes(s.light));
-        line("widget", yes(s.widget));
-        line("look", Look::KEYS[s.look as usize]);
-        line("corner", yes(s.corner));
-        line("order", &s.order.to_string());
+        line("sun", yes(s.sun));
         line("together", yes(s.together));
         line("scheduled", yes(s.scheduled));
         line("curve", &s.curve.to_string());
@@ -265,10 +239,7 @@ fn parse(text: &str) -> (Settings, Vec<Memory>) {
             "win_a" => s.keys = yes(s.keys),
             "tray" => s.tray = yes(s.tray),
             "brightness" => s.light = yes(s.light),
-            "widget" => s.widget = yes(s.widget),
-            "look" => s.look = Look::KEYS.iter().position(|k| *k == value).map_or(s.look, |i| Look::ALL[i]),
-            "corner" => s.corner = yes(s.corner),
-            "order" => s.order = value.parse().unwrap_or(s.order),
+            "sun" => s.sun = yes(s.sun),
             "together" => s.together = yes(s.together),
             "scheduled" => s.scheduled = yes(s.scheduled),
             "curve" => s.curve = Curve::parse(value).unwrap_or(s.curve),
@@ -300,10 +271,7 @@ mod tests {
             keys: false,
             tray: false,
             light: false,
-            widget: false,
-            look: Look::Slider,
-            corner: true,
-            order: 10,
+            sun: false,
             together: true,
             scheduled: true,
             curve: Curve::parse("60:10,600:90").unwrap(),
@@ -320,7 +288,7 @@ mod tests {
 
     #[test]
     fn garbage_falls_back_to_defaults() {
-        let text = "junk\n[settings]\nstep=7\nplayer=?\nlanguage=xx\nbuttons=night,?,night\nlook=?\ncurve=,,\n";
+        let text = "junk\n[settings]\nstep=7\nplayer=?\nlanguage=xx\nbuttons=night,?,night\nsun=?\ncurve=,,\n";
         let (s, monitors) = parse(&format!("{text}[]\n[A]\nlevel=900\n"));
         assert_eq!(monitors, [Memory { id: "A".into(), name: "".into(), level: 100 }]);
         assert_eq!(s, Settings { buttons: vec![Kind::Night], ..Settings::default() });

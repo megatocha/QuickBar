@@ -1,6 +1,7 @@
 //! Windows and the main loop. The thread sleeps in `GetMessage` while nothing happens;
 //! frames are drawn only when something has changed or an animation is running.
 
+mod cover;
 mod light;
 
 use crate::audio::{self, Audio, Sound, stepped};
@@ -11,13 +12,14 @@ use crate::network::{self, Network, Networks};
 use crate::radio::{RadioWatch, radio_event};
 use crate::settings::{Kind, Store};
 use crate::switches::{self, States, Switches};
-use crate::tray::{Tray, Zone};
+use crate::tray::Tray;
 use crate::ui::{self, Action, Flag, Held, Hit, Pointer};
 use barkit::anim::{self, Tween};
-use barkit::gfx::{Canvas, Color, Gfx, Rect};
+use barkit::gfx::{Canvas, Gfx};
 use barkit::shell::{self, Taskbar};
 use barkit::startup::Startup;
 use barkit::theme::Theme;
+use cover::Cover;
 use light::Lights;
 use std::cell::RefCell;
 use std::sync::atomic::Ordering;
@@ -33,7 +35,6 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 pub const HUB_CLASS: PCWSTR = w!("QuickBar.Hub");
-const COVER_CLASS: PCWSTR = w!("QuickBar.Cover");
 const FLYOUT_CLASS: PCWSTR = w!("QuickBar.Flyout");
 /// A second launch of the program asks the first one to show its window.
 pub const WM_OPEN: u32 = WM_APP + 1;
@@ -43,8 +44,8 @@ const WM_KEYS: u32 = WM_APP + 2;
 const WM_NEWS: u32 = WM_APP + 3;
 /// The clock area has moved.
 const WM_LAYOUT: u32 = WM_APP + 4;
-/// The widget of another program has moved.
-const WM_GUESTS: u32 = WM_APP + 5;
+/// What is behind the taskbar may have changed.
+const WM_BEHIND: u32 = WM_APP + 5;
 
 const STARTUP: Startup = Startup(w!("QuickBar"));
 
@@ -52,7 +53,7 @@ const TIMER_PEEK: usize = 1;
 const TIMER_AROUND: usize = 2;
 const TIMER_SECOND: usize = 3;
 const TIMER_SCHEDULE: usize = 4;
-const TIMER_BARS: usize = 5;
+const TIMER_BEHIND: usize = 5;
 const TIMER_LOOK: usize = 6;
 
 /// How long the slider stays after the last turn of the wheel.
@@ -125,31 +126,6 @@ impl Page {
     }
 }
 
-/// An almost invisible window over the network and sound icons.
-struct Cover {
-    bar: Taskbar,
-    window: HWND,
-    zone: Option<Zone>,
-    hooks: Option<HWINEVENTHOOK>,
-    canvas: Option<Canvas>,
-    hover: Tween,
-    pressed: bool,
-}
-
-impl Drop for Cover {
-    fn drop(&mut self) {
-        unsafe {
-            if let Some(hook) = self.hooks.take() {
-                let _ = UnhookWinEvent(hook);
-            }
-            // After a crash of explorer there is no window any more.
-            if IsWindow(Some(self.window)).as_bool() {
-                let _ = DestroyWindow(self.window);
-            }
-        }
-    }
-}
-
 /// A round button in the hand, on the page where they are chosen.
 #[derive(Clone, Copy)]
 struct Carried {
@@ -169,15 +145,11 @@ struct Sources {
     switches: Switches,
 }
 
-/// A place on a taskbar where the window opens: the middle of it, in pixels from the beginning.
-type Spot = (Taskbar, i32);
-
 struct App {
     gfx: Gfx,
     theme: Theme,
     hub: HWND,
     taskbar_created: u32,
-    shell_hook: u32,
 
     store: Store,
     from: Sources,
@@ -206,8 +178,6 @@ struct App {
     backdrop: bool,
     canvas: Option<Canvas>,
     home: Option<Taskbar>,
-    /// The middle of the widget it has opened from. None is the end of the taskbar, where the icons are.
-    anchor: Option<i32>,
     open: Tween,
     page: Page,
     /// The page that is leaving while `turn` goes from 0 to 1.
@@ -249,18 +219,15 @@ struct Moving {
     window: bool,
     page: bool,
     cover: bool,
-    widget: bool,
 }
 
 pub fn run(store: Store) -> Result<()> {
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let cursor = LoadCursorW(None, IDC_ARROW)?;
-        for (name, proc) in [
-            (HUB_CLASS, hub_proc as unsafe extern "system" fn(_, _, _, _) -> _),
-            (COVER_CLASS, cover_proc),
-            (FLYOUT_CLASS, flyout_proc),
-        ] {
+        for (name, proc) in
+            [(HUB_CLASS, hub_proc as unsafe extern "system" fn(_, _, _, _) -> _), (FLYOUT_CLASS, flyout_proc)]
+        {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(proc),
                 hInstance: instance,
@@ -269,7 +236,7 @@ pub fn run(store: Store) -> Result<()> {
                 ..Default::default()
             });
         }
-        light::register(instance, cursor);
+        cover::register(instance, cursor);
         let window = |extended, class, style| {
             let (name, instance) = (w!("QuickBar"), Some(instance));
             CreateWindowExW(extended, class, name, style, 0, 0, 0, 0, None, None, instance, None)
@@ -292,7 +259,6 @@ pub fn run(store: Store) -> Result<()> {
             theme: Theme::current(),
             hub,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
-            shell_hook: RegisterWindowMessageW(w!("SHELLHOOK")),
             store,
             from: Sources {
                 audio: Audio::new(news),
@@ -319,7 +285,6 @@ pub fn run(store: Store) -> Result<()> {
             backdrop: false,
             canvas: None,
             home: None,
-            anchor: None,
             open: still,
             page: Page::Main,
             before: Page::Main,
@@ -346,7 +311,6 @@ pub fn run(store: Store) -> Result<()> {
         };
         app.style_flyout();
         app.take_over();
-        app.look_for_bars();
         // The first window has to know everything as well.
         let scale = Taskbar::find().map_or(1.0, |b| b.scale);
         app.from.audio.send(audio::Command::Icons(ui::icon_pixels(scale)));
@@ -472,7 +436,7 @@ impl App {
             Flag::Button(Kind::Schedule) => s.scheduled,
             Flag::Light => s.light,
             Flag::Together => s.together,
-            Flag::Widget => s.widget,
+            Flag::Sun => s.sun,
             Flag::Bluetooth => self.bluetooth.on == Some(true),
             Flag::Network => self.network.reach != network::Reach::None,
             Flag::Muted => self.sound.volume.is_some_and(|v| v.muted),
@@ -489,7 +453,7 @@ impl App {
     fn sync_flags(&mut self, ms: f32) {
         let rest = [Flag::Bluetooth, Flag::Network, Flag::Muted, Flag::Playing, Flag::Player];
         let more = [Flag::Microphone, Flag::Captions, Flag::Keys, Flag::Tray, Flag::Autostart];
-        let lights = [Flag::Light, Flag::Together, Flag::Widget];
+        let lights = [Flag::Light, Flag::Together, Flag::Sun];
         for flag in Kind::ALL.map(Flag::Button).into_iter().chain(rest).chain(more).chain(lights) {
             let to = self.on(flag) as u8 as f32;
             let tween = &mut self.flags[flag.index()];
@@ -541,46 +505,13 @@ impl App {
         let Some(bar) = bar else { return };
         match &mut self.cover {
             Some(cover) => cover.bar = bar,
-            None => self.cover = attach(bar),
+            None => self.cover = cover::attach(bar),
         }
         self.tray.ask(&bar);
     }
 
     fn look_around_soon(&self) {
         self.set_timer(TIMER_AROUND, AROUND_MS);
-    }
-
-    fn place_cover(&mut self, zone: Option<Zone>) {
-        let Some(cover) = &mut self.cover else { return };
-        cover.zone = zone;
-        // Without the icons there is nothing to cover, and their own clicks must go through.
-        let Some(zone) = zone.filter(|_| !cover.bar.vertical()) else {
-            let _ = unsafe { ShowWindow(cover.window, SW_HIDE) };
-            return;
-        };
-        let (w, h) = (zone.end - zone.start, cover.bar.thickness());
-        if cover.canvas.as_ref().is_none_or(|c| (c.width, c.height, c.scale) != (w, h, cover.bar.scale)) {
-            cover.canvas = Canvas::new(&self.gfx, w, h, cover.bar.scale).ok();
-        }
-        let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
-        let _ = unsafe { SetWindowPos(cover.window, Some(HWND_TOP), zone.start, 0, w, h, flags) };
-        self.paint_cover();
-    }
-
-    fn paint_cover(&mut self) {
-        let opened = self.anchor.is_none() && self.whole();
-        let Some(cover) = &mut self.cover else { return };
-        let Some(canvas) = &mut cover.canvas else { return };
-        let hover = if opened { 1.0 } else { cover.hover.value() };
-        let (w, h) = (canvas.width as f32 / canvas.scale, canvas.height as f32 / canvas.scale);
-        let theme = &self.theme;
-        // The mouse goes through what is fully transparent, so there is always a little of something.
-        canvas.paint(Color::hex(0x000000, 1.5 / 255.0), |c| {
-            let color = if cover.pressed { theme.pressed } else { theme.hover };
-            let faded = Color(color.0, color.1, color.2, color.3 * hover);
-            c.fill(Rect::new(0.0, 4.0, w, h - 8.0), 4.0, faded);
-        });
-        let _ = canvas.present_layered(cover.window);
     }
 
     // ------------------------------------------------------------ flyout
@@ -602,13 +533,9 @@ impl App {
         self.canvas.is_some() && self.open.target() > 0.5 && !self.page.slim()
     }
 
-    /// Opens the window over a widget, or at the end of the main taskbar.
-    fn show(&mut self, page: Page, spot: Option<Spot>) {
-        let Some(bar) = spot.map(|s| s.0).or_else(Taskbar::find) else { return };
-        if self.home.is_some_and(|h| h.window != bar.window) {
-            self.open = Tween::at(0.0);
-        }
-        (self.home, self.anchor) = (Some(bar), spot.map(|s| s.1));
+    fn show(&mut self, page: Page) {
+        let Some(bar) = Taskbar::find() else { return };
+        self.home = Some(bar);
         self.light_from = Page::Main;
         (self.page, self.turn, self.scroll) = (page, Tween::at(1.0), Tween::at(0.0));
         (self.pointer, self.captured, self.carried) = (Pointer::default(), None, None);
@@ -649,11 +576,9 @@ impl App {
     }
 
     /// Opens the window, turns it to the page or closes it.
-    fn toggle(&mut self, page: Page, spot: Option<Spot>) {
-        // Win+A closes the window wherever it is.
-        let here = spot.is_none_or(|s| self.home.is_some_and(|h| h.window == s.0.window));
-        if self.canvas.is_none() || self.open.target() < 0.5 || !here {
-            self.show(page, spot);
+    fn toggle(&mut self, page: Page) {
+        if self.canvas.is_none() || self.open.target() < 0.5 {
+            self.show(page);
         } else if self.page.slim() {
             self.unfold(page);
         } else if self.page == Page::Main && page != Page::Main {
@@ -672,10 +597,11 @@ impl App {
     }
 
     /// Shows a slider for a moment, if the whole window is not open.
-    fn peek(&mut self, slider: Page, spot: Option<Spot>) {
-        let here = self.page == slider && spot.is_none_or(|s| self.home.is_some_and(|h| h.window == s.0.window));
-        if !self.whole() && (self.canvas.is_none() || self.open.target() == 0.0 || !here) {
-            self.show(slider, spot);
+    fn peek(&mut self, slider: Page) {
+        if self.canvas.is_none() || self.open.target() == 0.0 {
+            self.show(slider);
+        } else if self.page.slim() && self.page != slider {
+            self.turn_page(slider);
         }
         self.keep_peek();
     }
@@ -715,9 +641,10 @@ impl App {
     fn closed(&mut self) {
         let _ = unsafe { ShowWindow(self.flyout, SW_HIDE) };
         self.canvas = None;
-        (self.home, self.anchor) = (None, None);
+        self.home = None;
         self.lights.monitors.settle();
         self.remember();
+        self.look_behind_soon();
         self.radio_watch = None;
         self.drop_layer();
         self.gfx.forget();
@@ -761,7 +688,6 @@ impl App {
             monitors: self.lights.monitors.list(),
             own: self.own(),
             charge: self.charge(),
-            moves: self.moves().filter(|_| self.page == Page::Light || self.before == Page::Light),
             clock: shell::clock(),
             tell: shell::time_of_day,
             room: self.room(),
@@ -805,8 +731,7 @@ impl App {
         let margin = (MARGIN * bar.scale) as i32;
         // At the end of the taskbar, where the window of Windows opens too.
         let end = if bar.vertical() { bar.rect.bottom - bar.rect.top } else { bar.rect.right - bar.rect.left };
-        let middle = self.anchor.unwrap_or(end);
-        let (x, y) = bar.place((w, h), middle, margin, 1.0 - self.open.value());
+        let (x, y) = bar.place((w, h), end, margin, 1.0 - self.open.value());
         // ShowWindow would raise the window to the very top, and this way it never covers a game.
         let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
         let _ = unsafe { SetWindowPos(self.flyout, Some(bar.window), x, y, w, h, flags) };
@@ -884,8 +809,7 @@ impl App {
             window: self.open.running(),
             page: self.canvas.is_some()
                 && (page.iter().chain(&self.flags).any(Tween::running) || self.lights.monitors.moving()),
-            cover: self.cover.as_ref().is_some_and(|c| c.hover.running()),
-            widget: self.lights.hovering() || self.lights.monitors.moving(),
+            cover: self.cover.as_ref().is_some_and(|c| c.moving() || self.lights.monitors.moving()),
         }
     }
 
@@ -905,11 +829,8 @@ impl App {
                 self.paint_flyout();
             }
         }
-        if now.cover || before.cover {
+        if now.cover || before.cover || now.page || stale {
             self.paint_cover();
-        }
-        if now.widget || before.widget || stale {
-            self.paint_widgets();
         }
     }
 
@@ -1052,26 +973,13 @@ impl App {
             Action::Player => s.player = !s.player,
             Action::Microphone => s.microphone = !s.microphone,
             Action::Captions => s.captions = !s.captions,
-            Action::Accent(accent) => {
-                s.accent = accent;
-                self.redraw_widgets();
-            }
+            Action::Accent(accent) => s.accent = accent,
             Action::LightSlider => s.light = !s.light,
             Action::Together => s.together = !s.together,
-            Action::Widget => {
-                s.widget = !s.widget;
-                self.look_for_bars();
+            Action::SunIcon => {
+                s.sun = !s.sun;
+                self.look_behind_soon();
             }
-            Action::Look(look) => {
-                s.look = look;
-                self.layout_all();
-            }
-            Action::Corner(corner) => {
-                s.corner = corner;
-                self.tell_rank();
-                self.layout_all();
-            }
-            Action::Move(right) => self.change_places(right),
             // It has been moved or removed already.
             Action::Point(_) => self.tick(),
             Action::SmallerStep => s.change_step(false),
@@ -1144,14 +1052,6 @@ impl App {
     fn nudge(&mut self, notches: i32) {
         if notches != 0 {
             self.from.audio.send(audio::Command::Nudge((notches * self.store.settings.step as i32) as f32));
-        }
-    }
-
-    fn wheel_on_cover(&mut self, delta: i32) {
-        let notches = self.turned(delta);
-        if notches != 0 {
-            self.nudge(notches);
-            self.peek(Page::Peek, None);
         }
     }
 
@@ -1431,12 +1331,10 @@ impl App {
         if self.gfx.tag != tag {
             self.gfx.tag = tag;
             self.gfx.forget();
-            self.forget_widgets();
             if self.canvas.take().is_some() {
                 self.make_canvas();
             }
         }
-        self.layout_all();
     }
 
     fn theme_changed(&mut self) {
@@ -1444,63 +1342,20 @@ impl App {
         self.theme = Theme::current();
         self.style_flyout();
         self.speak();
-        self.paint_cover();
-        self.redraw_widgets();
+        self.redraw_cover();
+        self.look_behind_soon();
+        self.stale = true;
         self.look_around_soon();
-        // Taskbars on other monitors are turned on and off in the settings of Windows.
-        self.look_for_bars_soon();
     }
-}
-
-/// Creates the window over the icons. It has no place yet, so nobody sees it.
-fn attach(bar: Taskbar) -> Option<Cover> {
-    // A child window hides, slides and gets covered together with the taskbar by itself.
-    let window = unsafe {
-        CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-            COVER_CLASS,
-            w!("QuickBar"),
-            WS_CHILD | WS_CLIPSIBLINGS,
-            0,
-            0,
-            0,
-            0,
-            Some(bar.window),
-            None,
-            GetModuleHandleW(None).ok().map(Into::into),
-            None,
-        )
-    };
-    // Tells without polling that the clock area has moved: the icons move together with it.
-    let hooks = unsafe {
-        let mut explorer = 0;
-        let thread = GetWindowThreadProcessId(bar.tray, Some(&mut explorer));
-        let event = EVENT_OBJECT_LOCATIONCHANGE;
-        SetWinEventHook(event, event, None, Some(on_moved), explorer, thread, WINEVENT_OUTOFCONTEXT)
-    };
-    let hooks = (!hooks.is_invalid()).then_some(hooks);
-    let hover = Tween::at(0.0);
-    Some(Cover { bar, window: window.ok()?, zone: None, hooks, canvas: None, hover, pressed: false })
-}
-
-unsafe extern "system" fn on_moved(_: HWINEVENTHOOK, _: u32, window: HWND, object: i32, _: i32, _: u32, _: u32) {
-    if object != OBJID_WINDOW.0 {
-        return;
-    }
-    with(|app| {
-        if app.cover.as_ref().is_some_and(|c| window == c.bar.tray || window == c.bar.window) {
-            let _ = unsafe { PostMessageW(Some(app.hub), WM_LAYOUT, WPARAM(0), LPARAM(0)) };
-        }
-    });
 }
 
 unsafe extern "system" fn hub_proc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     with(|app| match msg {
         WM_NEWS => app.receive(),
-        WM_KEYS => app.toggle(Page::Main, None),
-        WM_OPEN => app.show(Page::Main, None),
+        WM_KEYS => app.toggle(Page::Main),
+        WM_OPEN => app.show(Page::Main),
         WM_LAYOUT => app.look_around_soon(),
-        WM_GUESTS => app.moved(&Taskbar::all()),
+        WM_BEHIND => app.look_behind_soon(),
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             app.close();
             app.look_around_soon();
@@ -1511,7 +1366,7 @@ unsafe extern "system" fn hub_proc(window: HWND, msg: u32, wparam: WPARAM, lpara
             TIMER_AROUND => app.look_around(),
             TIMER_SECOND => app.stale = true,
             TIMER_SCHEDULE => app.tick(),
-            TIMER_BARS => app.look_for_bars(),
+            TIMER_BEHIND => app.look_behind(),
             TIMER_LOOK => app.look_for_screens(),
             _ => {}
         },
@@ -1524,13 +1379,7 @@ unsafe extern "system" fn hub_proc(window: HWND, msg: u32, wparam: WPARAM, lpara
         WM_TIMECHANGE => app.tick(),
         WM_POWERBROADCAST => app.power(wparam.0 as u32, lparam),
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => app.theme_changed(),
-        _ if msg == app.taskbar_created => {
-            app.look_around();
-            app.look_for_bars();
-        }
-        _ if msg == app.shell_hook && matches!(wparam.0 as u32, HSHELL_WINDOWCREATED | HSHELL_WINDOWDESTROYED) => {
-            app.look_for_bars_soon();
-        }
+        _ if msg == app.taskbar_created => app.look_around(),
         _ => {}
     });
     unsafe { DefWindowProcW(window, msg, wparam, lparam) }
@@ -1551,65 +1400,17 @@ fn wheel_delta(wparam: WPARAM) -> i32 {
     (wparam.0 >> 16) as i16 as i32
 }
 
-unsafe extern "system" fn cover_proc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let on_cover = |f: &dyn Fn(&mut App)| {
-        with(f);
-        LRESULT(0)
-    };
-    let press = |app: &mut App, down: bool| {
-        let was = app.cover.as_mut().is_some_and(|c| std::mem::replace(&mut c.pressed, down));
-        app.paint_cover();
-        was
-    };
-    match msg {
-        // A click doesn't take the focus from what is open.
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        WM_MOUSEMOVE => {
-            return on_cover(&|app| {
-                if let Some(cover) = app.cover.as_mut().filter(|c| c.hover.target() == 0.0) {
-                    track_leave(window);
-                    cover.hover.go(1.0, HOVER_MS);
-                }
-            });
-        }
-        WM_MOUSELEAVE => {
-            return on_cover(&|app| {
-                if let Some(cover) = &mut app.cover {
-                    cover.pressed = false;
-                    cover.hover.go(0.0, HOVER_MS);
-                }
-            });
-        }
-        WM_LBUTTONDOWN => return on_cover(&|app| _ = press(app, true)),
-        WM_LBUTTONUP => {
-            return on_cover(&|app| {
-                if press(app, false) {
-                    app.toggle(Page::Main, None);
-                }
-            });
-        }
-        // The right button goes straight to the devices and the programs, the middle one mutes.
-        WM_RBUTTONUP => return on_cover(&|app| app.toggle(Page::Sound, None)),
-        WM_MBUTTONUP => {
-            return on_cover(&|app| {
-                app.act(Action::Mute);
-                app.peek(Page::Peek, None);
-            });
-        }
-        WM_MOUSEWHEEL => return on_cover(&|app| app.wheel_on_cover(wheel_delta(wparam))),
-        _ => {}
-    }
-    unsafe { DefWindowProcW(window, msg, wparam, lparam) }
-}
-
 unsafe extern "system" fn flyout_proc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => return LRESULT(1),
         // Only the compositor needs the frame: it takes no space and can't be dragged.
         WM_NCCALCSIZE => return LRESULT(0),
         WM_NCHITTEST => return LRESULT(HTCLIENT as isize),
+        // The old frame would be drawn into the window and shine through: a stripe for every step it grows.
+        WM_NCPAINT => return LRESULT(0),
         // Windows turns the blur off for inactive windows, and the wheel opens this one without focus.
-        WM_NCACTIVATE => return unsafe { DefWindowProcW(window, msg, WPARAM(1), lparam) },
+        // -1 is there for the same frame.
+        WM_NCACTIVATE => return unsafe { DefWindowProcW(window, msg, WPARAM(1), LPARAM(-1)) },
         WM_ACTIVATE if wparam.0 as u32 & 0xFFFF == WA_INACTIVE => {
             with(App::close);
         }

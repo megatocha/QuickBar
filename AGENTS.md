@@ -3,7 +3,7 @@
 Quick settings in place of the ones of Windows 11, and the brightness of every monitor. Rust 2024 and the Windows API, one exe, no installer.
 What it shares with BudsBar lives in [barkit](https://github.com/megatocha/barkit): the canvas, the themes, the taskbar, the animations.
 It is taken from GitHub: after a change there push it and run `cargo update barkit barkit-res`.
-The brightness was a program of its own, TwinkleBar. Its history up to the merge is in that repository.
+The brightness was a program of its own, TwinkleBar. Its history up to the merge is in that repository, and so is the widget it had.
 
 ## Commands
 
@@ -25,9 +25,10 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 | File | What it does |
 | --- | --- |
 | `src/app.rs` | Windows, the message loop, input, when to draw |
-| `src/app/light.rs` | Widgets on the taskbars, the schedule at work, monitors that come and go |
+| `src/app/cover.rs` | The window over the network and sound icons: the sun, the wheel, the color of the taskbar behind it |
+| `src/app/light.rs` | The schedule at work, monitors that come and go |
 | `src/ui.rs` | Lays out and draws the pages, knows nothing about windows |
-| `src/ui/light.rs` | Draws the widget, the sliders and the pages of the brightness |
+| `src/ui/light.rs` | Draws the sun over the icon, the sliders and the pages of the brightness |
 | `src/monitors.rs` | What is known about every monitor and what is wanted from it |
 | `src/screens.rs`, `src/ddc.rs`, `src/panel.rs` | A thread for every monitor, DDC/CI, built-in screens |
 | `src/schedule.rs` | The curve of the day |
@@ -58,4 +59,4 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 
 ## What nobody has checked yet
 
-The live window: Win+A, clicks on the icons and on the widget, connecting headphones, night light, do not disturb, changing places with the widgets of other programs. Until now the reading of the system, the wheel over the widget and the icons, the pictures and the unit tests have been checked. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen.
+The live window: Win+A, clicks on the icons, connecting headphones, night light, do not disturb, the sun on a taskbar with a battery. Until now the reading of the system, the wheel over the icons, the pictures and the unit tests have been checked. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen.

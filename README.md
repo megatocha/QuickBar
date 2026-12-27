@@ -1,6 +1,6 @@
 # QuickBar
 
-Quick settings for Windows 11 that open in place of the ones of Windows, from Win+A and from the network and sound icons at the clock, and the brightness of every monitor on the taskbar. The taskbar itself stays the way it is.
+Quick settings for Windows 11 that open in place of the ones of Windows, from Win+A and from the network and sound icons at the clock. A sun with the brightness stands there in place of the network icon. The taskbar itself stays the way it is.
 
 **English** · [Русский](README.ru.md)
 
@@ -13,11 +13,10 @@ Quick settings for Windows 11 that open in place of the ones of Windows, from Wi
 - **Internet and Bluetooth.** The circle switches, the rest of the tile opens a list. Bluetooth shows the charge of the headphones, and a click in the list connects and disconnects them.
 - **Round buttons.** Nine to choose from: do not disturb, night light, microphone, screenshot, dark theme, keep awake, project, screen off, the schedule of the brightness. They are dragged to reorder, their names can be hidden.
 - **Sound.** The name of the device at the bottom opens the outputs, the inputs and the volume of every program on one page.
-- **Brightness.** Every monitor has a slider in the window, and its own taskbar has a widget: a sun with the percentage, only the sun or a small slider. The wheel over the widget changes the brightness, a click opens the window, the right button opens the settings of the brightness. Several monitors can move together and keep the difference between them.
+- **Brightness.** Every monitor has a slider in the window. In place of the network icon stands a sun, its rays grow with the brightness. When the internet is gone, the icon of Windows comes back. Several monitors can move together and keep the difference between them.
 - **Schedule.** A curve for the whole day, its points are dragged with the mouse. Brightness set by hand stays until the next point. After sleep every monitor gets its brightness back.
-- **The wheel** over the icons at the clock changes the volume and shows only the slider for a second. The middle button mutes, the right one opens the page with the sound.
-- The player, a slider for the microphone, the color of the sliders and the step of the wheel are in the settings. So are Win+A and the icons: each can be given back to Windows.
-- The widget stands by the clock or on the left and makes room for the widgets of other programs. With the one of [BudsBar](https://github.com/megatocha/BudsBar) it changes places from the settings.
+- **The wheel** over the sun changes the brightness, over the speaker the volume, and shows only the slider for a second. The right button opens the settings of the brightness or the page with the sound, the middle one over the speaker mutes.
+- The player, a slider for the microphone, the color of the sliders and the step of the wheel are in the settings. So are Win+A, the sun and the icons: each can be given back to Windows.
 - English, Russian and Ukrainian, light, dark and high-contrast themes, the keyboard.
 
 External monitors are controlled over DDC/CI, which can be turned off in the menu of the monitor itself. Built-in screens of laptops are controlled through Windows.
@@ -36,7 +35,7 @@ Do not disturb, night light and switching the output have no public interface in
 
 ## Not tested yet
 
-The live window: Win+A, clicks on the icons and on the widget, connecting headphones, night light and do not disturb. Until now the reading of the system, the wheel over the widget and the icons, the pictures and the unit tests have been checked. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen.
+The live window: Win+A, clicks on the icons, connecting headphones, night light and do not disturb. Until now the reading of the system, the wheel over the icons, the pictures and the unit tests have been checked. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen.
 
 ## Build
 

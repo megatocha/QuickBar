@@ -11,11 +11,14 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::core::Result;
 
-/// The sound. Next to it on the left are the network and, on a laptop, the battery.
-const SOUND: &str = "SystemTray.OmniButtonRight";
+const LAST: &str = "SystemTray.OmniButtonRight";
 const OTHERS: &str = "SystemTray.AccentButton";
 /// Icons that belong together stand closer than this, in units of 1/96 inch.
 const GAP: f32 = 12.0;
+/// The button of Windows is this much wider than its icons on both sides.
+const EDGE: f32 = 4.0;
+/// How the sound looks at every volume and muted.
+const VOLUME: [&str; 5] = ["\u{E992}", "\u{E993}", "\u{E994}", "\u{E995}", "\u{E74F}"];
 
 /// Along the taskbar, in pixels from its beginning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,9 +27,17 @@ pub struct Zone {
     pub end: i32,
 }
 
+/// The button with the icons and what is known about them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Icons {
+    pub button: Zone,
+    pub network: Option<Zone>,
+    pub sound: Zone,
+}
+
 pub struct Tray {
     ask: Sender<(isize, i32, f32)>,
-    answers: Receiver<Option<Zone>>,
+    answers: Receiver<Option<Icons>>,
 }
 
 impl Tray {
@@ -42,7 +53,7 @@ impl Tray {
             while let Ok(first) = asked.recv() {
                 let (window, origin, scale) = asked.try_iter().last().unwrap_or(first);
                 let buttons = buttons(&automation, HWND(window as _), origin).unwrap_or_default();
-                if answer.send(zone(&buttons, (GAP * scale) as i32)).is_err() {
+                if answer.send(icons(&buttons, (GAP * scale) as i32, (EDGE * scale).round() as i32)).is_err() {
                     return;
                 }
                 notify();
@@ -55,44 +66,70 @@ impl Tray {
         let _ = self.ask.send((bar.window.0 as isize, bar.origin(), bar.scale));
     }
 
-    pub fn news(&self) -> Option<Option<Zone>> {
+    pub fn news(&self) -> Option<Option<Icons>> {
         self.answers.try_iter().last()
     }
 }
 
-/// Which button it is and where it stands.
-type Button = (bool, Zone);
+struct Button {
+    /// It is the last one, on a computer without a battery that is the sound.
+    last: bool,
+    /// Its picture is a letter of the font with icons.
+    glyph: String,
+    zone: Zone,
+}
 
 fn buttons(automation: &IUIAutomation, taskbar: HWND, origin: i32) -> Result<Vec<Button>> {
     unsafe {
-        let class = |name: &str| automation.CreatePropertyCondition(UIA_ClassNamePropertyId, &VARIANT::from(name));
-        let either = automation.CreateOrCondition(&class(SOUND)?, &class(OTHERS)?)?;
+        let is = |property, name: &str| automation.CreatePropertyCondition(property, &VARIANT::from(name));
+        let class = UIA_ClassNamePropertyId;
+        let either = automation.CreateOrCondition(&is(class, LAST)?, &is(class, OTHERS)?)?;
         let cache = automation.CreateCacheRequest()?;
-        cache.AddProperty(UIA_ClassNamePropertyId)?;
-        cache.AddProperty(UIA_BoundingRectanglePropertyId)?;
+        for property in [class, UIA_BoundingRectanglePropertyId, UIA_NamePropertyId, UIA_IsOffscreenPropertyId] {
+            cache.AddProperty(property)?;
+        }
+        cache.SetTreeScope(TreeScope(TreeScope_Element.0 | TreeScope_Children.0))?;
+        cache.SetTreeFilter(&automation.RawViewCondition()?)?;
         let root = automation.ElementFromHandle(taskbar)?;
         let found = root.FindAllBuildCache(TreeScope_Descendants, &either, &cache)?;
         let mut all = Vec::new();
         for i in 0..found.Length()? {
             let element = found.GetElement(i)?;
             let r = element.CachedBoundingRectangle()?;
-            all.push((element.CachedClassName()? == SOUND, Zone { start: r.left - origin, end: r.right - origin }));
+            let mut glyph = String::new();
+            if let Ok(parts) = element.GetCachedChildren() {
+                for i in 0..parts.Length()? {
+                    let part = parts.GetElement(i)?;
+                    if !part.CachedIsOffscreen()?.as_bool() {
+                        glyph += &String::from_utf16_lossy(&part.CachedName()?);
+                    }
+                }
+            }
+            let zone = Zone { start: r.left - origin, end: r.right - origin };
+            all.push(Button { last: element.CachedClassName()? == LAST, glyph, zone });
         }
         Ok(all)
     }
 }
 
-/// From the sound to the left, while the icons stand side by side.
-fn zone(buttons: &[Button], gap: i32) -> Option<Zone> {
-    let mut zone = buttons.iter().find(|(sound, z)| *sound && z.end > z.start)?.1;
-    let mut others: Vec<_> = buttons.iter().filter(|(sound, z)| !sound && z.end > z.start).map(|b| b.1).collect();
-    others.sort_by_key(|z| -z.start);
-    for other in others {
-        if other.end <= zone.start + gap && other.end + gap >= zone.start {
-            zone.start = other.start;
-        }
+/// The icons that stand side by side with the sound. On its left is the network, on its right may be the battery.
+fn icons(buttons: &[Button], gap: i32, edge: i32) -> Option<Icons> {
+    let mut all: Vec<_> = buttons.iter().filter(|b| b.zone.end > b.zone.start).collect();
+    all.sort_by_key(|b| b.zone.start);
+    let sound = all.iter().position(|b| VOLUME.contains(&&*b.glyph)).or(all.iter().position(|b| b.last))?;
+    let close = |left: &Button, right: &Button| right.zone.start - left.zone.end <= gap;
+    let (mut first, mut last) = (sound, sound);
+    while first > 0 && close(all[first - 1], all[first]) {
+        first -= 1;
     }
-    Some(zone)
+    while last + 1 < all.len() && close(all[last], all[last + 1]) {
+        last += 1;
+    }
+    Some(Icons {
+        button: Zone { start: all[first].zone.start - edge, end: all[last].zone.end + edge },
+        network: (first < sound).then(|| all[sound - 1].zone),
+        sound: all[sound].zone,
+    })
 }
 
 #[cfg(test)]
@@ -102,14 +139,19 @@ mod tests {
     #[test]
     fn icons_next_to_the_sound_belong_to_it() {
         let z = |start, end| Zone { start, end };
+        let b = |last, glyph: &str, start, end| Button { last, glyph: glyph.into(), zone: z(start, end) };
         // As it is on 24H2: something far away, the network, the sound.
-        let all = [(false, z(1600, 1624)), (false, z(1761, 1785)), (true, z(1789, 1813))];
-        assert_eq!(zone(&all, 12), Some(z(1761, 1813)));
-        assert_eq!(zone(&all[2..], 12), Some(z(1789, 1813)));
-        assert_eq!(zone(&all[..2], 12), None);
+        let far = || b(false, "\u{E971}", 1600, 1624);
+        let all = [far(), b(false, "\u{E839}", 1761, 1785), b(true, "\u{E995}", 1789, 1813)];
+        let found = Icons { button: z(1757, 1817), network: Some(z(1761, 1785)), sound: z(1789, 1813) };
+        assert_eq!(icons(&all, 12, 4), Some(found));
+        let alone = Icons { button: z(1785, 1817), network: None, sound: z(1789, 1813) };
+        assert_eq!(icons(&all[2..], 12, 4), Some(alone));
+        assert_eq!(icons(&[far()], 12, 4), None);
         // With a battery there are three of them, and UI Automation keeps no order.
-        let all = [(true, z(200, 224)), (false, z(144, 168)), (false, z(172, 196))];
-        assert_eq!(zone(&all, 12), Some(z(144, 224)));
+        let all = [b(true, "\u{E859}", 200, 224), b(false, "\u{E701}", 144, 168), b(false, "\u{E74F}", 172, 196)];
+        let found = Icons { button: z(140, 228), network: Some(z(144, 168)), sound: z(172, 196) };
+        assert_eq!(icons(&all, 12, 4), Some(found));
     }
 
     #[test]

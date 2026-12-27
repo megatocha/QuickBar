@@ -1,98 +1,58 @@
-//! Everything about the brightness: the widget on the taskbar, the sliders, the schedule and the settings of it.
+//! Everything about the brightness: the icon on the taskbar, the sliders, the schedule and the settings of it.
 
 use super::*;
 use crate::icons;
 use crate::monitors::{Monitor, Talk};
 use crate::schedule::{Curve, DAY, GRID, LEVELS, Point};
-use crate::settings::Look;
+use crate::tray::Zone;
 
-// ---------------------------------------------------------------- the widget on the taskbar
+// ---------------------------------------------------------------- over the icons of Windows
 
-const PERCENT: Font = Font::text(14.0).bold();
-const SIDE: f32 = 9.0;
-const APART: f32 = 7.0;
-const SUN: f32 = 22.0;
-const PILL: (f32, f32) = (74.0, 22.0);
-/// The taskbar can be made thin in Windows 11.
-const THIN: f32 = 42.0;
+/// The icons of Windows are this big.
+const SUN: f32 = 18.0;
 
-/// The taskbar under the widget: thickness and direction.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Bar {
-    pub thickness: f32,
-    pub vertical: bool,
-}
-
-/// From what was chosen to what still fits when there is little room.
-pub fn fits(look: Look, bar: Bar) -> &'static [Look] {
-    match look {
-        Look::Icon => &[Look::Icon],
-        // A slider can't stand across a vertical taskbar.
-        Look::Slider if !bar.vertical => &[Look::Slider, Look::Icon],
-        _ => &[Look::Percent, Look::Icon],
-    }
-}
-
-/// Length of the widget along the taskbar.
-pub fn widget_length(gfx: &Gfx, lang: Lang, look: Look, bar: Bar) -> f32 {
-    match look {
-        Look::Icon => 2.0 * SIDE + SUN,
-        Look::Slider => 2.0 * SIDE + PILL.0,
-        Look::Percent if bar.vertical => 2.0 * SIDE + SUN + 4.0 + 15.0,
-        // Room for two wide digits, so that the widget doesn't twitch on every percent.
-        Look::Percent => 2.0 * SIDE + SUN + APART + gfx.width(&lang.percentage(88.0), PERCENT).ceil(),
-    }
-}
-
-/// What the button looks like under the mouse now.
-#[derive(Clone, Copy, Default)]
-pub struct Press {
-    pub hover: f32,
-    pub down: bool,
-}
-
-/// What the widget has to show.
+/// What lies over the network and sound icons.
 #[derive(Clone, Copy)]
-pub struct Face {
-    /// None when the monitor doesn't answer.
-    pub level: Option<f32>,
-    pub look: Look,
-    pub accent: bool,
+pub struct Veil {
+    /// The half with the brightness and the half with the sound. From 0 to 1: under the mouse.
+    pub hover: [f32; 2],
+    pub pressed: bool,
+    /// Where one half ends, in pixels.
+    pub split: i32,
+    /// The sun in place of an icon.
+    pub sun: Option<Sun>,
 }
 
-pub fn widget(c: &mut Canvas, t: &Theme, lang: Lang, face: Face, bar: Bar, press: Press) {
-    let Face { level, look, accent } = face;
-    let length = widget_length(c.gfx(), lang, look, bar);
-    let (w, h) = if bar.vertical { (bar.thickness, length) } else { (length, bar.thickness) };
-    // An almost transparent base: fully transparent pixels let clicks through.
-    c.fill(Rect::new(0.0, 0.0, w, h), 0.0, Color(0.0, 0.0, 0.0, 0.005));
-    let inset = if bar.thickness >= THIN { 4.0 } else { 2.0 };
-    let button = match bar.vertical {
-        true => Rect::new(inset, 0.0, w - 2.0 * inset, h),
-        false => Rect::new(0.0, inset, w, h - 2.0 * inset),
-    };
-    c.fill(button, 4.0, if press.down { t.pressed } else { t.hover }.fade(press.hover));
-    c.stroke(button, 4.0, 1.0, t.line.fade(press.hover * 0.8));
+#[derive(Clone, Copy)]
+pub struct Sun {
+    pub level: f32,
+    /// The icon under it, in pixels.
+    pub icon: Zone,
+    /// The taskbar on both sides of the icon.
+    pub behind: [Color; 2],
+}
 
-    let color = if level.is_some() { t.text } else { t.muted.fade(0.6) };
-    let shown = level.unwrap_or(0.0);
-    if look == Look::Slider {
-        let r = Rect::new(SIDE, c.snap((h - PILL.1) / 2.0), PILL.0, PILL.1);
-        let (filled, on_filled) = ink(t, accent);
-        let radius = r.h / 2.0;
-        c.fill(r, radius, t.faint.fade(0.62));
-        let part = r.h + (r.w - r.h) * (shown / 100.0).clamp(0.0, 1.0);
-        c.fill(Rect { w: part, ..r }, radius, if level.is_some() { filled } else { t.faint });
-        return icons::sun(c, (r.x + radius, r.y + radius), r.h * 0.56, shown / 100.0, on_filled);
+pub fn veil(c: &mut Canvas, t: &Theme, v: Veil) {
+    let scale = c.scale;
+    let (w, h) = (c.width as f32 / scale, c.height as f32 / scale);
+    if let Some(sun) = v.sun {
+        // The icon of Windows can't be taken away, so the color of the taskbar covers it.
+        let (left, right) = (sun.icon.start + 1, sun.icon.end - 1);
+        for x in left..right {
+            let part = (x - left) as f32 / (right - left).max(1) as f32;
+            let column = Rect::new(x as f32 / scale, h / 2.0 - 11.0, 1.0 / scale, 22.0);
+            c.fill(column, 0.0, sun.behind[0].mix(sun.behind[1], part));
+        }
     }
-    let sun = if bar.vertical { (w / 2.0, SIDE + SUN / 2.0) } else { (SIDE + SUN / 2.0, h / 2.0) };
-    icons::sun(c, sun, SUN, shown / 100.0, color);
-    if look == Look::Percent {
-        let text = level.map_or("–".into(), |level| lang.percentage(level));
-        match bar.vertical {
-            true => c.text(&text, PERCENT, w / 2.0, SIDE + SUN + 4.0 + 7.5, Align::Center, color),
-            false => c.text(&text, PERCENT, SIDE + SUN + APART, h / 2.0, Align::Left, color),
-        };
+    let (split, color) = (v.split as f32 / scale, if v.pressed { t.pressed } else { t.hover });
+    for (hover, x, end) in [(v.hover[0], 0.0, split), (v.hover[1], split, w)] {
+        if hover > 0.0 && end > x {
+            c.fill(Rect::new(x, 4.0, end - x, h - 8.0), 4.0, color.fade(hover));
+        }
+    }
+    if let Some(sun) = v.sun {
+        let middle = (sun.icon.start + sun.icon.end) as f32 / 2.0 / scale;
+        icons::sun(c, (middle, h / 2.0), SUN, sun.level / 100.0, t.text);
     }
 }
 
@@ -155,7 +115,7 @@ pub(super) fn slider(p: &mut Page, s: &State, i: usize, y: f32) {
     );
 }
 
-/// Only the brightness, over the widget.
+/// Only the brightness, while the wheel turns over the sun.
 pub fn glow_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
     let mut p = Page::new(c, sheet);
     let y = p.height - PAD - SLIDER;
@@ -172,10 +132,7 @@ enum Row {
     Schedule,
     Slider,
     Together,
-    Widget,
-    Look,
-    Position,
-    Order,
+    Sun,
 }
 
 fn rows(s: &State) -> Vec<Row> {
@@ -184,11 +141,8 @@ fn rows(s: &State) -> Vec<Row> {
         (Row::Schedule, true),
         (Row::Slider, true),
         (Row::Together, s.monitors.len() > 1),
-        (Row::Widget, true),
-        (Row::Look, s.settings.widget),
-        (Row::Position, s.settings.widget),
-        // There is somebody to change places with.
-        (Row::Order, s.settings.widget && s.moves.is_some()),
+        // Without the icons there is nothing to put it over.
+        (Row::Sun, s.settings.tray),
     ];
     all.into_iter().filter(|(_, there)| *there).map(|(row, _)| row).collect()
 }
@@ -197,7 +151,6 @@ pub fn light_height(s: &State) -> f32 {
     HEADER + rows(s).len() as f32 * STEP + PAD
 }
 
-/// The widget changes on the taskbar right away, so there is no preview here.
 pub fn light_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
     let (t, lang) = (sheet.theme, sheet.lang);
     let mut p = Page::new(c, sheet);
@@ -212,7 +165,7 @@ pub fn light_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
         match row {
             Row::Slider => toggle(lang.light_slider, Flag::Light, Action::LightSlider),
             Row::Together => toggle(lang.together, Flag::Together, Action::Together),
-            Row::Widget => toggle(lang.widget, Flag::Widget, Action::Widget),
+            Row::Sun => toggle(lang.sun, Flag::Sun, Action::SunIcon),
             Row::Trouble => {
                 let text = if s.monitors.is_empty() { lang.no_monitors } else { lang.silent };
                 p.c.text(text, SMALL, MARGIN, y, Align::Left, t.muted);
@@ -227,29 +180,6 @@ pub fn light_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
                     until => until.text(s, lang),
                 };
                 p.c.text(&state, SMALL, RIGHT - 22.0, y, Align::Right, t.muted);
-            }
-            Row::Look => {
-                p.c.text(lang.look, BODY, MARGIN, y, Align::Left, t.text);
-                let names = [lang.look_percent, lang.look_icon, lang.look_slider];
-                let chosen = s.settings.look;
-                let looks: [_; 3] =
-                    std::array::from_fn(|i| (names[i], Action::Look(Look::ALL[i]), chosen == Look::ALL[i]));
-                p.segments(y, &looks);
-            }
-            Row::Position => {
-                p.c.text(lang.position, BODY, MARGIN, y, Align::Left, t.text);
-                let corner = s.settings.corner;
-                let left = (lang.on_the_left, Action::Corner(true), corner);
-                p.segments(y, &[left, (lang.by_the_clock, Action::Corner(false), !corner)]);
-            }
-            Row::Order => {
-                p.c.text(lang.order, BODY, MARGIN, y, Align::Left, t.text);
-                let Some(Moves { sides, vertical }) = s.moves else { continue };
-                let arrows = if vertical { [glyph::UP, glyph::DOWN] } else { [glyph::BACK, glyph::RIGHT] };
-                for (i, x) in [RIGHT - 48.0, RIGHT - 8.0].into_iter().enumerate() {
-                    let color = if sides[i] { t.text } else { t.faint };
-                    p.icon_button(arrows[i], (x, y), Action::Move(i == 1), color);
-                }
             }
         }
     }
@@ -374,22 +304,9 @@ mod tests {
             check(&until, SMALL, INNER - SLIDER - 60.0);
             check(&until, SMALL, whole - 34.0 - gfx.width(lang.schedule, BODY));
             [lang.silent, lang.no_monitors].iter().for_each(|text| check(text, SMALL, INNER - 24.0));
-            [lang.light_slider, lang.together, lang.widget].iter().for_each(|text| check(text, BODY, whole - 52.0));
+            [lang.light_slider, lang.together, lang.sun].iter().for_each(|text| check(text, BODY, whole - 52.0));
             check(lang.chart_hint, CAPTION, whole);
-            check(lang.order, BODY, whole - 80.0);
-            let of = |names: &[&str]| names.iter().map(|name| segment(&gfx, name)).sum::<f32>();
-            let looks = of(&[lang.look_percent, lang.look_icon, lang.look_slider]);
-            check(lang.look, BODY, whole - looks - 14.0);
-            check(lang.position, BODY, whole - of(&[lang.on_the_left, lang.by_the_clock]) - 14.0);
         }
         assert!(wide.is_empty(), "{wide:#?}");
-    }
-
-    #[test]
-    fn widget_falls_back_to_the_icon() {
-        let bar = |vertical| Bar { thickness: 48.0, vertical };
-        assert_eq!(fits(Look::Slider, bar(false)), [Look::Slider, Look::Icon]);
-        assert_eq!(fits(Look::Slider, bar(true)), [Look::Percent, Look::Icon]);
-        assert_eq!(fits(Look::Icon, bar(false)), [Look::Icon]);
     }
 }
