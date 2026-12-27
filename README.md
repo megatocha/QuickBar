@@ -24,7 +24,7 @@ External monitors are controlled over DDC/CI, which can be turned off in the men
 
 ## Numbers
 
-The exe is 0.9 MB. Without the brightness the program took 6 MB of its own memory in the background and 0.02 s of processor time in 50 s, measured on Windows 11 24H2. With the brightness it has not been measured yet.
+The exe is 0.9 MB. In the background it takes 7 MB of its own memory and 0.05 s of processor time in 50 s. Measured on Windows 11 24H2 with one monitor.
 
 ## What it does not do
 
@@ -36,7 +36,7 @@ Do not disturb, night light and switching the output have no public interface in
 
 ## Not tested yet
 
-The live window: Win+A, clicks on the icons, connecting headphones, night light, do not disturb and the widget with the brightness. Until now only the reading of the system, the pictures and the unit tests have been checked. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen.
+The live window: Win+A, clicks on the icons and on the widget, connecting headphones, night light and do not disturb. Until now the reading of the system, the wheel over the widget and the icons, the pictures and the unit tests have been checked. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen.
 
 ## Build
 

@@ -58,4 +58,4 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 
 ## What nobody has checked yet
 
-The live window: Win+A, clicks on the icons, connecting headphones, night light, do not disturb, the widget with the brightness and its places among the widgets of other programs. Until now only the reading of the system, the pictures and the unit tests have been checked. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen.
+The live window: Win+A, clicks on the icons and on the widget, connecting headphones, night light, do not disturb, changing places with the widgets of other programs. Until now the reading of the system, the wheel over the widget and the icons, the pictures and the unit tests have been checked. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen.
