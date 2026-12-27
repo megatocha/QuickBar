@@ -1,8 +1,9 @@
 # QuickBar for coding agents
 
-Quick settings in place of the ones of Windows 11. Rust 2024 and the Windows API, one exe, no installer.
-What it shares with BudsBar and TwinkleBar lives in [barkit](https://github.com/megatocha/barkit): the canvas, the themes, the taskbar, the animations.
-It is taken from the folder `../barkit` until its commit "Draw pictures on the canvas" is pushed. Then replace both paths in `Cargo.toml` with the git dependency, the way TwinkleBar has it.
+Quick settings in place of the ones of Windows 11, and the brightness of every monitor. Rust 2024 and the Windows API, one exe, no installer.
+What it shares with BudsBar lives in [barkit](https://github.com/megatocha/barkit): the canvas, the themes, the taskbar, the animations.
+It is taken from GitHub: after a change there push it and run `cargo update barkit barkit-res`.
+The brightness was a program of its own, TwinkleBar. Its history up to the merge is in that repository.
 
 ## Commands
 
@@ -24,7 +25,12 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 | File | What it does |
 | --- | --- |
 | `src/app.rs` | Windows, the message loop, input, when to draw |
+| `src/app/light.rs` | Widgets on the taskbars, the schedule at work, monitors that come and go |
 | `src/ui.rs` | Lays out and draws the pages, knows nothing about windows |
+| `src/ui/light.rs` | Draws the widget, the sliders and the pages of the brightness |
+| `src/monitors.rs` | What is known about every monitor and what is wanted from it |
+| `src/screens.rs`, `src/ddc.rs`, `src/panel.rs` | A thread for every monitor, DDC/CI, built-in screens |
+| `src/schedule.rs` | The curve of the day |
 | `src/keys.rs` | Catches Win+A |
 | `src/tray.rs` | Finds the network and sound icons on the taskbar |
 | `src/audio.rs`, `src/exe.rs` | Volumes, devices, programs with their names and icons |
@@ -39,6 +45,7 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 
 - **Stay light.** The exe is under 1 MB, no processor time while nothing changes. No new dependencies, no timers that poll, no redrawing of what hasn't changed. Changes in Windows are followed only while the window is open.
 - **The interface never waits.** Every source is a thread that takes commands and posts `WM_NEWS`. The window opens with what was known before, shows a click at once and corrects itself when the answer comes.
+- **Only the brightness is written to monitors**: codes 0x10, 0x13 and 0x6B. Another code may break the settings of somebody's monitor.
 - **The hook does nothing but look at the key.** While it thinks, the whole system waits.
 - **Nothing opens over a full screen.** A test that opens the window or presses keys first checks that no game or film is in front.
 - **Texts live only in `src/lang`.** A new line goes into every language file, and `every_language_fits` checks that they fit. The tone is formal and neutral.
@@ -51,4 +58,4 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 
 ## What nobody has checked yet
 
-The live window: Win+A, clicks on the icons, connecting headphones, night light and do not disturb. Until now only the reading of the system, the pictures and the unit tests have been checked. There was also no Wi-Fi, no laptop, no second monitor and no taskbar at another edge of the screen.
+The live window: Win+A, clicks on the icons, connecting headphones, night light, do not disturb, the widget with the brightness and its places among the widgets of other programs. Until now only the reading of the system, the pictures and the unit tests have been checked. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen.

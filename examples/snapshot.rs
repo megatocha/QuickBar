@@ -6,14 +6,17 @@
 mod shared;
 
 use barkit::gfx::{Canvas, Color, Gfx, Image, Rect};
+use barkit::neighbors::Moves;
 use barkit::theme::Theme;
 use quickbar::audio::{App, Device as Output, Form, Sound, Volume};
 use quickbar::bluetooth::{Bluetooth, Device, Kind as DeviceKind, Link};
 use quickbar::lang::Lang;
 use quickbar::media::{Cover, Track};
+use quickbar::monitors::Monitors;
 use quickbar::network::{Network, Reach};
-use quickbar::settings::{Kind, Settings};
-use quickbar::ui::{self, Action, Flag, Held, Hit, Pointer, Sheet, State};
+use quickbar::screens::{Dial, Screen};
+use quickbar::settings::{Kind, Look, Settings};
+use quickbar::ui::{self, Action, Bar, Charge, Face, Flag, Held, Hit, Pointer, Press, Sheet, State};
 use shared::{Picture, save};
 use std::path::Path;
 use std::sync::Arc;
@@ -57,6 +60,24 @@ fn icon(gfx: &Gfx, color: u32) -> Option<Image> {
     Some(Image { width: size as usize, height: size as usize, pixels })
 }
 
+/// Monitors with these levels, from left to right. One without a level doesn't answer.
+fn monitors(all: &[(&str, Option<f32>)]) -> Monitors {
+    let mut monitors = Monitors::default();
+    let screen = |(i, (name, _)): (usize, &(&str, Option<f32>))| Screen {
+        token: i as u32,
+        id: format!("{i}"),
+        name: (*name).into(),
+        built_in: false,
+        monitor: i as isize,
+        dial: Dial::default(),
+    };
+    monitors.replace(all.iter().enumerate().map(screen).collect(), false, |_| None);
+    for (i, (_, level)) in all.iter().enumerate() {
+        monitors.answered(i as u32, *level, None);
+    }
+    monitors
+}
+
 /// What there is on an imaginary computer.
 struct World {
     settings: Settings,
@@ -65,6 +86,9 @@ struct World {
     position: f64,
     network: Network,
     bluetooth: Bluetooth,
+    monitors: Monitors,
+    charge: Charge,
+    room: f32,
     flags: [f32; Flag::COUNT],
 }
 
@@ -88,6 +112,8 @@ impl World {
             Flag::Keys,
             Flag::Tray,
             Flag::Button(Kind::Night),
+            Flag::Light,
+            Flag::Widget,
         ] {
             flags[on.index()] = 1.0;
         }
@@ -138,6 +164,9 @@ impl World {
                     paired("JBL Flip 6", DeviceKind::Headphones, Link::Busy, None),
                 ],
             },
+            monitors: monitors(&[("DELL U2723QE", Some(72.0))]),
+            charge: Charge::Hand,
+            room: ui::MOST,
             flags,
         }
     }
@@ -152,11 +181,33 @@ impl World {
             bluetooth: &self.bluetooth,
             level: self.sound.volume.map_or(0.0, |v| v.level),
             microphone: self.sound.microphone.map_or(0.0, |v| v.level),
+            monitors: self.monitors.list(),
+            own: 0,
+            charge: self.charge,
+            moves: Some(Moves { sides: [true, false], vertical: false }),
+            clock: 15.4 * 60.0,
+            tell: |minute| format!("{}:{:02}", minute / 60, minute % 60),
+            room: self.room,
             on: &self.flags,
             held: Held::default(),
             carried: None,
         }
     }
+}
+
+/// The widget in all its looks: calm, under the mouse and with a monitor that doesn't answer.
+fn widgets(gfx: &Gfx, theme: &Theme, blur: u32, lang: Lang) -> Canvas {
+    let (bar, height) = (Bar { thickness: 48.0, vertical: false }, 48.0 * SCALE);
+    let mut row = Canvas::new(gfx, (ui::WIDTH * SCALE) as i32, height as i32, SCALE).unwrap();
+    row.paint(Color::hex(blur, 1.0), |c| {
+        for (i, look) in Look::ALL.into_iter().enumerate() {
+            let states = [(Some(72.0), 0.0), (Some(72.0), 1.0), (None, 0.0)];
+            let (level, hover) = states[i];
+            c.shift = 12.0 + 112.0 * i as f32;
+            ui::widget(c, theme, lang, Face { level, look, accent: false }, bar, Press { hover, down: false });
+        }
+    });
+    row
 }
 
 type Draw<'a> = &'a dyn Fn(&mut Canvas, Sheet) -> Vec<Hit>;
@@ -166,7 +217,7 @@ fn page(gfx: &Gfx, theme: &Theme, blur: u32, lang: Lang, height: f32, pointer: P
     let sheet = theme.sheet;
     let back = Color::hex(blur, 1.0).mix(Color(sheet.0, sheet.1, sheet.2, 1.0), sheet.3);
     let size = |v: f32| (v * SCALE).round() as i32;
-    let height = height.min(ui::TALLEST);
+    let height = height.min(ui::MOST);
     let mut c = Canvas::new(gfx, size(ui::WIDTH), size(height), SCALE).unwrap();
     c.paint(back, |c| drop(draw(c, Sheet { theme, lang, pointer, height, scroll: 0.0 })));
     c
@@ -202,8 +253,11 @@ fn main() -> windows::core::Result<()> {
         w.sound.volume = Some(Volume { level: 0.0, muted: false });
     });
     let full = with(&|w| {
-        w.settings.buttons = Kind::ALL.to_vec();
         w.settings.microphone = true;
+        w.settings.buttons = Kind::ALL.to_vec();
+        w.settings.look = Look::Slider;
+        w.monitors = monitors(&[("DELL U2723QE", Some(72.0)), ("LG ULTRAGEAR", Some(40.0)), ("HP 24es", Some(5.0))]);
+        w.charge = Charge::HandUntil(18 * 60);
         w.flags = [1.0; Flag::COUNT];
         w.sound.volume = Some(Volume { level: 100.0, muted: true });
         w.network = Network { name: "Ethernet 2".into(), reach: Reach::Local, bars: None, wifi: None };
@@ -211,7 +265,15 @@ fn main() -> windows::core::Result<()> {
         track.title = "A very long name of a track that nobody has enough room for".into();
         (track.cover, track.length, track.players, track.playing) = (None, None, 2, false);
     });
+    let small = with(&|w| {
+        w.monitors = monitors(&[("DELL U2723QE", Some(72.0)), ("LG ULTRAGEAR", Some(40.0))]);
+        w.room = 420.0;
+        w.settings.microphone = true;
+    });
     let few = with(&|w| {
+        w.monitors = monitors(&[("DELL U2723QE", None)]);
+        w.settings.widget = false;
+        w.flags[Flag::Widget.index()] = 0.0;
         w.settings.buttons = vec![Kind::Dark, Kind::Capture, Kind::Awake];
         w.sound.volume = None;
         w.bluetooth = Bluetooth::default();
@@ -226,10 +288,25 @@ fn main() -> windows::core::Result<()> {
         let none = Pointer::default();
         let draw = |height, pointer, f: Draw| page(&gfx, &theme, blur, lang, height, pointer, f);
         let mut all: Vec<(String, Canvas)> = Vec::new();
-        for (name, world) in [("main", &whole), ("bare", &bare), ("full", &full), ("few", &few)] {
+        for (name, world) in [("main", &whole), ("bare", &bare), ("full", &full), ("few", &few), ("small", &small)] {
             let s = world.state();
             all.push((name.into(), draw(ui::main_height(&s), none, &|c, sheet| ui::main_page(c, sheet, &s))));
         }
+        for (name, world) in [("light", &whole), ("light-full", &full), ("light-few", &few)] {
+            let s = world.state();
+            all.push((name.into(), draw(ui::light_height(&s), none, &|c, sheet| ui::light_page(c, sheet, &s))));
+        }
+        for (name, world, hover) in [
+            ("schedule", &whole, None),
+            ("schedule-on", &full, None),
+            ("schedule-point", &full, Some(Action::Point(1))),
+        ] {
+            let (s, pointer) = (world.state(), Pointer { hover, ..none });
+            all.push((name.into(), draw(ui::SCHEDULE_HEIGHT, pointer, &|c, sheet| ui::schedule_page(c, sheet, &s))));
+        }
+        let s = State { charge: Charge::Schedule, ..whole.state() };
+        all.push(("glow".into(), draw(ui::PEEK, none, &|c, sheet| ui::glow_page(c, sheet, &s))));
+        all.push(("widgets".into(), widgets(&gfx, &theme, blur, lang)));
         let s = whole.state();
         all.push(("peek".into(), draw(ui::PEEK, none, &|c, sheet| ui::peek_page(c, sheet, &s))));
         let held = State { held: Held { action: Some(Action::Level), grip: 1.0, pull: 0.8 }, level: 100.0, ..s };
@@ -249,7 +326,7 @@ fn main() -> windows::core::Result<()> {
         all.iter().for_each(|(name, c)| save(c, &dir, &format!("{name}-{suffix}")));
 
         // All of them on one sheet, to look at once.
-        let (gap, columns) = (24, 4);
+        let (gap, columns) = (24, 6);
         let width = (ui::WIDTH * SCALE) as usize + gap;
         let mut tops = vec![gap; columns];
         let places: Vec<_> = all
@@ -270,13 +347,16 @@ fn main() -> windows::core::Result<()> {
     Ok(())
 }
 
-/// The window, the sound and the choice of buttons, side by side with round corners.
+/// The window, the sound and the schedule of the brightness, side by side with round corners.
 fn readme(dir: &str, lang: Lang) -> windows::core::Result<()> {
     const GAP: f32 = 20.0;
     const RADIUS: f32 = 8.0;
     let gfx = Gfx::new(lang.tag)?;
     let world = World::new(&gfx);
-    let s = world.state();
+    let mut night = World::new(&gfx);
+    night.flags[Flag::Button(Kind::Schedule).index()] = 1.0;
+    night.charge = Charge::Schedule;
+    let (s, scheduled) = (world.state(), night.state());
     for (suffix, theme, blur) in
         [("light", Theme::new(false, None), 0xE0E0E0), ("dark", Theme::new(true, None), 0x2C2C2C)]
     {
@@ -285,7 +365,7 @@ fn readme(dir: &str, lang: Lang) -> windows::core::Result<()> {
         let pages = [
             draw(ui::main_height(&s), &|c, sheet| ui::main_page(c, sheet, &s)),
             draw(ui::sound_height(&s), &|c, sheet| ui::sound_page(c, sheet, &s)),
-            draw(ui::buttons_page_height(s.settings), &|c, sheet| ui::buttons_page(c, sheet, &s)),
+            draw(ui::SCHEDULE_HEIGHT, &|c, sheet| ui::schedule_page(c, sheet, &scheduled)),
         ];
         let gap = (GAP * SCALE) as usize;
         let (wide, tall) = (pages[0].width as usize, pages.iter().map(|c| c.height).max().unwrap_or(0) as usize);

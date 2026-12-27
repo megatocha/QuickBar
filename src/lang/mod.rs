@@ -106,6 +106,37 @@ texts! {
     no_output,
     /// Opens the settings of Windows.
     sound_settings,
+    brightness,
+    /// The name of the screen of a laptop.
+    built_in,
+    /// Instead of the level: the monitor doesn't answer to DDC/CI.
+    silent,
+    no_monitors,
+    /// Also the name of a round button.
+    schedule,
+    /// Beside the word "Schedule".
+    schedule_on,
+    schedule_off,
+    /// On the slider while the schedule is in charge.
+    by_schedule,
+    /// Somebody has moved the slider: {time} is when the schedule takes over again.
+    by_hand_until,
+    /// How to edit the chart.
+    chart_hint,
+    /// A point of the chart: {time} and {percent}.
+    chart_point,
+    light_slider,
+    /// One slider moves all monitors.
+    together,
+    widget,
+    look,
+    look_percent,
+    look_icon,
+    look_slider,
+    position,
+    on_the_left,
+    by_the_clock,
+    order,
     settings,
     buttons,
     buttons_hint,

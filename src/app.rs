@@ -1,6 +1,8 @@
 //! Windows and the main loop. The thread sleeps in `GetMessage` while nothing happens;
 //! frames are drawn only when something has changed or an animation is running.
 
+mod light;
+
 use crate::audio::{self, Audio, Sound, stepped};
 use crate::bluetooth::{self, Bluetooth, Link, Radios};
 use crate::keys::{self, Keys};
@@ -16,6 +18,7 @@ use barkit::gfx::{Canvas, Color, Gfx, Rect};
 use barkit::shell::{self, Taskbar};
 use barkit::startup::Startup;
 use barkit::theme::Theme;
+use light::Lights;
 use std::cell::RefCell;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -40,12 +43,17 @@ const WM_KEYS: u32 = WM_APP + 2;
 const WM_NEWS: u32 = WM_APP + 3;
 /// The clock area has moved.
 const WM_LAYOUT: u32 = WM_APP + 4;
+/// The widget of another program has moved.
+const WM_GUESTS: u32 = WM_APP + 5;
 
 const STARTUP: Startup = Startup(w!("QuickBar"));
 
 const TIMER_PEEK: usize = 1;
 const TIMER_AROUND: usize = 2;
 const TIMER_SECOND: usize = 3;
+const TIMER_SCHEDULE: usize = 4;
+const TIMER_BARS: usize = 5;
+const TIMER_LOOK: usize = 6;
 
 /// How long the slider stays after the last turn of the wheel.
 const PEEK_STAYS_MS: u32 = 1_200;
@@ -73,17 +81,26 @@ thread_local! {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
-    /// Only the slider.
+    /// Only the volume.
     Peek,
+    /// Only the brightness.
+    Glow,
     Main,
     Sound,
     Devices,
     Settings,
     Buttons,
     Languages,
+    Light,
+    Schedule,
 }
 
 impl Page {
+    /// Only a slider that goes away by itself.
+    fn slim(self) -> bool {
+        matches!(self, Self::Peek | Self::Glow)
+    }
+
     /// The button that opened this one.
     fn opener(self) -> Action {
         match self {
@@ -91,6 +108,8 @@ impl Page {
             Self::Devices => Action::OpenDevices,
             Self::Buttons => Action::OpenButtons,
             Self::Languages => Action::OpenLanguages,
+            Self::Light => Action::OpenLight,
+            Self::Schedule => Action::OpenSchedule,
             _ => Action::OpenSettings,
         }
     }
@@ -98,16 +117,10 @@ impl Page {
     /// Deeper pages come from the right.
     fn depth(self) -> u8 {
         match self {
-            Self::Peek | Self::Main => 0,
+            Self::Peek | Self::Glow | Self::Main => 0,
             Self::Sound | Self::Devices | Self::Settings => 1,
-            _ => 2,
-        }
-    }
-
-    fn parent(self) -> Self {
-        match self {
-            Self::Buttons | Self::Languages => Self::Settings,
-            _ => Self::Main,
+            Self::Buttons | Self::Languages | Self::Light => 2,
+            Self::Schedule => 3,
         }
     }
 }
@@ -156,14 +169,19 @@ struct Sources {
     switches: Switches,
 }
 
+/// A place on a taskbar where the window opens: the middle of it, in pixels from the beginning.
+type Spot = (Taskbar, i32);
+
 struct App {
     gfx: Gfx,
     theme: Theme,
     hub: HWND,
     taskbar_created: u32,
+    shell_hook: u32,
 
     store: Store,
     from: Sources,
+    lights: Lights,
     sound: Sound,
     track: Option<Track>,
     network: Network,
@@ -188,11 +206,15 @@ struct App {
     backdrop: bool,
     canvas: Option<Canvas>,
     home: Option<Taskbar>,
+    /// The middle of the widget it has opened from. None is the end of the taskbar, where the icons are.
+    anchor: Option<i32>,
     open: Tween,
     page: Page,
     /// The page that is leaving while `turn` goes from 0 to 1.
     before: Page,
     turn: Tween,
+    /// The page of the brightness opens from two others, this is the one to go back to.
+    light_from: Page,
     /// The window grows and shrinks together with the pages.
     height: Tween,
     /// The size it has on the screen now.
@@ -227,6 +249,7 @@ struct Moving {
     window: bool,
     page: bool,
     cover: bool,
+    widget: bool,
 }
 
 pub fn run(store: Store) -> Result<()> {
@@ -246,6 +269,7 @@ pub fn run(store: Store) -> Result<()> {
                 ..Default::default()
             });
         }
+        light::register(instance, cursor);
         let window = |extended, class, style| {
             let (name, instance) = (w!("QuickBar"), Some(instance));
             CreateWindowExW(extended, class, name, style, 0, 0, 0, 0, None, None, instance, None)
@@ -268,6 +292,7 @@ pub fn run(store: Store) -> Result<()> {
             theme: Theme::current(),
             hub,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+            shell_hook: RegisterWindowMessageW(w!("SHELLHOOK")),
             store,
             from: Sources {
                 audio: Audio::new(news),
@@ -276,6 +301,7 @@ pub fn run(store: Store) -> Result<()> {
                 networks: Networks::new(news),
                 switches: Switches::new(news),
             },
+            lights: Lights::new(hub, news),
             sound: Sound::default(),
             track: None,
             network: Network::default(),
@@ -293,10 +319,12 @@ pub fn run(store: Store) -> Result<()> {
             backdrop: false,
             canvas: None,
             home: None,
+            anchor: None,
             open: still,
             page: Page::Main,
             before: Page::Main,
             turn: Tween::at(1.0),
+            light_from: Page::Main,
             height: still,
             size: (0, 0),
             scroll: still,
@@ -318,6 +346,7 @@ pub fn run(store: Store) -> Result<()> {
         };
         app.style_flyout();
         app.take_over();
+        app.look_for_bars();
         // The first window has to know everything as well.
         let scale = Taskbar::find().map_or(1.0, |b| b.scale);
         app.from.audio.send(audio::Command::Icons(ui::icon_pixels(scale)));
@@ -326,7 +355,7 @@ pub fn run(store: Store) -> Result<()> {
         app.look();
         APP.set(Some(app));
         pump();
-        with(|app| app.store.save());
+        with(App::remember);
         APP.set(None);
     }
     Ok(())
@@ -425,6 +454,7 @@ impl App {
         if let Some(zone) = self.tray.news() {
             self.place_cover(zone);
         }
+        self.receive_lights();
         self.sync_flags(TOGGLE_MS);
         self.stale = true;
     }
@@ -439,6 +469,10 @@ impl App {
             Flag::Button(Kind::Awake) => self.awake,
             Flag::Button(Kind::Microphone) => self.sound.microphone.is_some_and(|v| v.muted),
             Flag::Button(Kind::Capture | Kind::Project | Kind::Screen) => false,
+            Flag::Button(Kind::Schedule) => s.scheduled,
+            Flag::Light => s.light,
+            Flag::Together => s.together,
+            Flag::Widget => s.widget,
             Flag::Bluetooth => self.bluetooth.on == Some(true),
             Flag::Network => self.network.reach != network::Reach::None,
             Flag::Muted => self.sound.volume.is_some_and(|v| v.muted),
@@ -455,7 +489,8 @@ impl App {
     fn sync_flags(&mut self, ms: f32) {
         let rest = [Flag::Bluetooth, Flag::Network, Flag::Muted, Flag::Playing, Flag::Player];
         let more = [Flag::Microphone, Flag::Captions, Flag::Keys, Flag::Tray, Flag::Autostart];
-        for flag in Kind::ALL.map(Flag::Button).into_iter().chain(rest).chain(more) {
+        let lights = [Flag::Light, Flag::Together, Flag::Widget];
+        for flag in Kind::ALL.map(Flag::Button).into_iter().chain(rest).chain(more).chain(lights) {
             let to = self.on(flag) as u8 as f32;
             let tween = &mut self.flags[flag.index()];
             if ms == 0.0 {
@@ -533,7 +568,7 @@ impl App {
     }
 
     fn paint_cover(&mut self) {
-        let opened = self.canvas.is_some() && self.open.target() > 0.5 && self.page != Page::Peek;
+        let opened = self.anchor.is_none() && self.whole();
         let Some(cover) = &mut self.cover else { return };
         let Some(canvas) = &mut cover.canvas else { return };
         let hover = if opened { 1.0 } else { cover.hover.value() };
@@ -562,9 +597,19 @@ impl App {
         let _ = unsafe { DwmExtendFrameIntoClientArea(self.flyout, &all) };
     }
 
-    fn show(&mut self, page: Page) {
-        let Some(bar) = Taskbar::find() else { return };
-        self.home = Some(bar);
+    /// The whole window is open and stays.
+    fn whole(&self) -> bool {
+        self.canvas.is_some() && self.open.target() > 0.5 && !self.page.slim()
+    }
+
+    /// Opens the window over a widget, or at the end of the main taskbar.
+    fn show(&mut self, page: Page, spot: Option<Spot>) {
+        let Some(bar) = spot.map(|s| s.0).or_else(Taskbar::find) else { return };
+        if self.home.is_some_and(|h| h.window != bar.window) {
+            self.open = Tween::at(0.0);
+        }
+        (self.home, self.anchor) = (Some(bar), spot.map(|s| s.1));
+        self.light_from = Page::Main;
         (self.page, self.turn, self.scroll) = (page, Tween::at(1.0), Tween::at(0.0));
         (self.pointer, self.captured, self.carried) = (Pointer::default(), None, None);
         (self.grip, self.pull, self.held, self.seeking) = (Tween::at(0.0), Tween::at(0.0), None, None);
@@ -581,7 +626,7 @@ impl App {
         // It is on the screen with what was known before, and the news come in a moment.
         self.from.audio.send(audio::Command::Watch(true));
         self.from.audio.send(audio::Command::Icons(ui::icon_pixels(bar.scale)));
-        if page != Page::Peek {
+        if !page.slim() {
             keys::come_forward(self.flyout);
             self.opened();
         }
@@ -595,6 +640,7 @@ impl App {
         self.from.media.send(media::Command::Cover(ui::cover_pixels(scale)));
         self.from.media.send(media::Command::Progress);
         self.look();
+        self.check_monitors();
         if self.radio_watch.is_none() {
             self.radio_watch = RadioWatch::new(self.hub);
         }
@@ -603,15 +649,13 @@ impl App {
     }
 
     /// Opens the window, turns it to the page or closes it.
-    fn toggle(&mut self, page: Page) {
-        let here = self.canvas.is_some() && self.open.target() > 0.5;
-        if !here {
-            self.show(page);
-        } else if self.page == Page::Peek {
-            self.stop_timer(TIMER_PEEK);
-            self.turn_page(page);
-            keys::come_forward(self.flyout);
-            self.opened();
+    fn toggle(&mut self, page: Page, spot: Option<Spot>) {
+        // Win+A closes the window wherever it is.
+        let here = spot.is_none_or(|s| self.home.is_some_and(|h| h.window == s.0.window));
+        if self.canvas.is_none() || self.open.target() < 0.5 || !here {
+            self.show(page, spot);
+        } else if self.page.slim() {
+            self.unfold(page);
         } else if self.page == Page::Main && page != Page::Main {
             self.turn_page(page);
         } else {
@@ -619,21 +663,28 @@ impl App {
         }
     }
 
-    /// Shows the slider for a moment, if there is no window yet.
-    fn peek(&mut self) {
-        if self.canvas.is_none() || self.open.target() == 0.0 {
-            self.show(Page::Peek);
+    /// The slider turns into the whole window.
+    fn unfold(&mut self, page: Page) {
+        self.stop_timer(TIMER_PEEK);
+        self.turn_page(page);
+        keys::come_forward(self.flyout);
+        self.opened();
+    }
+
+    /// Shows a slider for a moment, if the whole window is not open.
+    fn peek(&mut self, slider: Page, spot: Option<Spot>) {
+        let here = self.page == slider && spot.is_none_or(|s| self.home.is_some_and(|h| h.window == s.0.window));
+        if !self.whole() && (self.canvas.is_none() || self.open.target() == 0.0 || !here) {
+            self.show(slider, spot);
         }
-        if self.page == Page::Peek {
-            self.set_timer(TIMER_PEEK, PEEK_STAYS_MS);
-        }
+        self.keep_peek();
     }
 
     /// It has room for any page, so nothing is allocated while the window grows.
     fn make_canvas(&mut self) {
         let Some(bar) = self.home else { return };
         let size = |v: f32| (v * bar.scale).round() as i32;
-        let (w, h) = (size(ui::WIDTH), size(self.tallest()));
+        let (w, h) = (size(ui::WIDTH), size(self.room()));
         if self.canvas.as_ref().is_some_and(|c| (c.width, c.height, c.scale) == (w, h, bar.scale)) {
             return;
         }
@@ -664,7 +715,9 @@ impl App {
     fn closed(&mut self) {
         let _ = unsafe { ShowWindow(self.flyout, SW_HIDE) };
         self.canvas = None;
-        self.home = None;
+        (self.home, self.anchor) = (None, None);
+        self.lights.monitors.settle();
+        self.remember();
         self.radio_watch = None;
         self.drop_layer();
         self.gfx.forget();
@@ -685,13 +738,13 @@ impl App {
         self.close();
     }
 
-    /// The tallest a page may be: on a small screen it scrolls earlier.
-    fn tallest(&self) -> f32 {
-        let room = self.home.map_or(ui::TALLEST, |b| {
+    /// The tallest the window may be.
+    fn room(&self) -> f32 {
+        let room = self.home.map_or(ui::MOST, |b| {
             let screen = b.monitor.bottom - b.monitor.top;
             (screen - b.thickness()) as f32 / b.scale - 2.0 * MARGIN
         });
-        ui::TALLEST.min(room)
+        ui::MOST.min(room)
     }
 
     fn state(&self) -> ui::State<'_> {
@@ -705,6 +758,13 @@ impl App {
             bluetooth: &self.bluetooth,
             level: self.level.value(),
             microphone: self.microphone.value(),
+            monitors: self.lights.monitors.list(),
+            own: self.own(),
+            charge: self.charge(),
+            moves: self.moves().filter(|_| self.page == Page::Light || self.before == Page::Light),
+            clock: shell::clock(),
+            tell: shell::time_of_day,
+            room: self.room(),
             on: &[0.0; Flag::COUNT],
             held: Held { action: self.held, grip: self.grip.value(), pull: self.pull.value() },
             carried: self.carried.filter(|c| c.moving).map(|c| (c.kind, c.at)),
@@ -715,18 +775,22 @@ impl App {
     fn whole_height(&self) -> f32 {
         let s = self.state();
         match self.page {
-            Page::Peek => ui::PEEK,
+            Page::Peek | Page::Glow => ui::PEEK,
             Page::Main => ui::main_height(&s),
             Page::Sound => ui::sound_height(&s),
             Page::Devices => ui::devices_height(&s),
             Page::Settings => ui::SETTINGS_HEIGHT,
             Page::Buttons => ui::buttons_page_height(s.settings),
             Page::Languages => ui::languages_height(),
+            Page::Light => ui::light_height(&s),
+            Page::Schedule => ui::SCHEDULE_HEIGHT,
         }
     }
 
     fn page_height(&self) -> f32 {
-        self.whole_height().min(self.tallest())
+        // The main page leaves out what has no room, the rest scroll.
+        let most = if self.page == Page::Main { ui::MOST } else { ui::TALLEST };
+        self.whole_height().min(most).min(self.room())
     }
 
     fn farthest(&self) -> f32 {
@@ -741,7 +805,8 @@ impl App {
         let margin = (MARGIN * bar.scale) as i32;
         // At the end of the taskbar, where the window of Windows opens too.
         let end = if bar.vertical() { bar.rect.bottom - bar.rect.top } else { bar.rect.right - bar.rect.left };
-        let (x, y) = bar.place((w, h), end, margin, 1.0 - self.open.value());
+        let middle = self.anchor.unwrap_or(end);
+        let (x, y) = bar.place((w, h), middle, margin, 1.0 - self.open.value());
         // ShowWindow would raise the window to the very top, and this way it never covers a game.
         let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
         let _ = unsafe { SetWindowPos(self.flyout, Some(bar.window), x, y, w, h, flags) };
@@ -764,7 +829,7 @@ impl App {
         let turn = self.turn.value();
         // Both pages slide the same way: a deeper one comes from the right and leaves to the right.
         let side = match (self.before, self.page) {
-            (Page::Peek, _) | (_, Page::Peek) => 0.0,
+            (before, page) if before.slim() || page.slim() => 0.0,
             (before, page) if page.depth() > before.depth() => 28.0,
             _ => -28.0,
         };
@@ -777,12 +842,15 @@ impl App {
         canvas.paint(theme.sheet, |c| {
             let draw = |c: &mut Canvas, page| match page {
                 Page::Peek => ui::peek_page(c, sheet, &state),
+                Page::Glow => ui::glow_page(c, sheet, &state),
                 Page::Main => ui::main_page(c, sheet, &state),
                 Page::Sound => ui::sound_page(c, sheet, &state),
                 Page::Devices => ui::devices_page(c, sheet, &state),
                 Page::Settings => ui::settings_page(c, sheet, &state),
                 Page::Buttons => ui::buttons_page(c, sheet, &state),
                 Page::Languages => ui::languages_page(c, sheet, &state),
+                Page::Light => ui::light_page(c, sheet, &state),
+                Page::Schedule => ui::schedule_page(c, sheet, &state),
             };
             if turn < 1.0 {
                 (c.opacity, c.shift) = (1.0 - turn, -side * turn);
@@ -814,8 +882,10 @@ impl App {
         let page = [self.turn, self.height, self.grip, self.pull, self.scroll, self.level, self.microphone];
         Moving {
             window: self.open.running(),
-            page: self.canvas.is_some() && page.iter().chain(&self.flags).any(Tween::running),
+            page: self.canvas.is_some()
+                && (page.iter().chain(&self.flags).any(Tween::running) || self.lights.monitors.moving()),
             cover: self.cover.as_ref().is_some_and(|c| c.hover.running()),
+            widget: self.lights.hovering() || self.lights.monitors.moving(),
         }
     }
 
@@ -838,6 +908,9 @@ impl App {
         if now.cover || before.cover {
             self.paint_cover();
         }
+        if now.widget || before.widget || stale {
+            self.paint_widgets();
+        }
     }
 
     // ------------------------------------------------------------ actions
@@ -849,7 +922,8 @@ impl App {
         // Everything shows its new state at once and corrects itself when the answer comes.
         match action {
             // These work while they are held.
-            Action::Level | Action::MicrophoneLevel | Action::App(_) | Action::Seek => return,
+            Action::Chart => return,
+            _ if action.slides() => return,
             Action::Mute => {
                 from.audio.send(Sounds::ToggleMute);
                 self.sound.volume.iter_mut().for_each(|v| v.muted = !v.muted);
@@ -922,7 +996,12 @@ impl App {
             Action::OpenSettings => self.turn_page(Page::Settings),
             Action::OpenButtons => self.turn_page(Page::Buttons),
             Action::OpenLanguages => self.turn_page(Page::Languages),
-            Action::Back => self.turn_page(self.page.parent()),
+            Action::OpenLight => self.turn_page(Page::Light),
+            Action::OpenSchedule => self.turn_page(Page::Schedule),
+            Action::Sun(_) if self.page.slim() => self.unfold(Page::Light),
+            Action::Sun(_) => self.turn_page(Page::Light),
+            Action::Back => self.turn_page(self.parent()),
+            Action::Resume => self.resume(),
             Action::Quit => return unsafe { PostQuitMessage(0) },
             _ => self.change(action),
         }
@@ -951,6 +1030,11 @@ impl App {
                 switches::set_awake(self.awake);
             }
             Kind::Microphone => self.act(Action::MuteMicrophone),
+            Kind::Schedule => {
+                self.store.settings.scheduled = !self.store.settings.scheduled;
+                self.store.save();
+                self.resume();
+            }
             Kind::Capture => self.leave("ms-screenclip:"),
             Kind::Project => self.leave("DisplaySwitch.exe"),
             Kind::Screen => {
@@ -968,7 +1052,28 @@ impl App {
             Action::Player => s.player = !s.player,
             Action::Microphone => s.microphone = !s.microphone,
             Action::Captions => s.captions = !s.captions,
-            Action::Accent(accent) => s.accent = accent,
+            Action::Accent(accent) => {
+                s.accent = accent;
+                self.redraw_widgets();
+            }
+            Action::LightSlider => s.light = !s.light,
+            Action::Together => s.together = !s.together,
+            Action::Widget => {
+                s.widget = !s.widget;
+                self.look_for_bars();
+            }
+            Action::Look(look) => {
+                s.look = look;
+                self.layout_all();
+            }
+            Action::Corner(corner) => {
+                s.corner = corner;
+                self.tell_rank();
+                self.layout_all();
+            }
+            Action::Move(right) => self.change_places(right),
+            // It has been moved or removed already.
+            Action::Point(_) => self.tick(),
             Action::SmallerStep => s.change_step(false),
             Action::LargerStep => s.change_step(true),
             Action::Keys => {
@@ -992,7 +1097,20 @@ impl App {
         self.store.save();
     }
 
+    /// Where the back button leads.
+    fn parent(&self) -> Page {
+        match self.page {
+            Page::Buttons | Page::Languages => Page::Settings,
+            Page::Schedule => Page::Light,
+            Page::Light => self.light_from,
+            _ => Page::Main,
+        }
+    }
+
     fn turn_page(&mut self, page: Page) {
+        if page == Page::Light && self.page != Page::Schedule {
+            self.light_from = if self.page == Page::Settings { Page::Settings } else { Page::Main };
+        }
         let back = page.depth() < self.page.depth();
         // With the keyboard the focus goes to the first button of a new page, and on the way back to where it came from.
         let focus = if back { self.page.opener() } else { Action::Back };
@@ -1033,12 +1151,12 @@ impl App {
         let notches = self.turned(delta);
         if notches != 0 {
             self.nudge(notches);
-            self.peek();
+            self.peek(Page::Peek, None);
         }
     }
 
     fn wheel_on_flyout(&mut self, point: (f32, f32), delta: i32) {
-        if self.page != Page::Main && self.page != Page::Peek && self.farthest() > 0.0 {
+        if self.page != Page::Main && !self.page.slim() && self.farthest() > 0.0 {
             let to = self.scroll.target() - delta as f32 / WHEEL_DELTA as f32 * SCROLL;
             self.scroll.go(to.clamp(0.0, self.farthest()), SCROLL_MS);
             self.stale = true;
@@ -1048,6 +1166,8 @@ impl App {
         match self.hit(point) {
             Some(Action::MicrophoneLevel | Action::MuteMicrophone) => self.step(Action::MicrophoneLevel, notches),
             Some(Action::App(i) | Action::MuteApp(i)) => self.step(Action::App(i), notches),
+            Some(Action::Light(i) | Action::Sun(i)) => self.step_light(i, notches, false),
+            _ if self.page == Page::Glow => self.step_light(self.own(), notches, false),
             _ if matches!(self.page, Page::Main | Page::Peek) => self.nudge(notches),
             _ => {}
         }
@@ -1060,6 +1180,7 @@ impl App {
         let now = match slider {
             _ if notches == 0 => return,
             Action::Level => return self.nudge(notches),
+            Action::Light(i) => return self.step_light(i, notches, false),
             Action::MicrophoneLevel => self.sound.microphone.map(|v| v.level),
             Action::App(i) => self.sound.apps.get(i).map(|a| a.volume.level),
             Action::Seek => {
@@ -1076,6 +1197,9 @@ impl App {
     }
 
     fn set_level(&mut self, slider: Action, level: f32, ms: f32) {
+        if let Action::Light(i) = slider {
+            return self.turn_light(i, level, ms, false);
+        }
         let audio = &self.from.audio;
         let apply = |volume: &mut Option<audio::Volume>, tween: &mut Tween| {
             if let Some(volume) = volume {
@@ -1136,7 +1260,7 @@ impl App {
     /// Moves what is held with the mouse.
     fn drag(&mut self, point: (f32, f32), first: bool) {
         match self.captured {
-            Some(slider @ (Action::Level | Action::MicrophoneLevel | Action::App(_))) => {
+            Some(slider) if slider.slides() && slider != Action::Seek => {
                 let (level, over) = ui::level_at(slider, point.0);
                 self.pull = Tween::at(ui::pull(over));
                 self.set_level(slider, level.round(), if first { WHEEL_MS } else { 0.0 });
@@ -1158,14 +1282,19 @@ impl App {
                     self.stale = true;
                 }
             }
+            Some(Action::Point(i)) if !first => {
+                self.store.settings.curve.shift(i, ui::chart_at(point));
+                self.stale = true;
+            }
             // The icon mutes, but pulled it is a slider like the rest of it.
-            Some(action @ (Action::Mute | Action::MuteMicrophone | Action::MuteApp(_))) if !first => {
+            Some(action @ (Action::Mute | Action::MuteMicrophone | Action::MuteApp(_) | Action::Sun(_))) if !first => {
                 let from = self.pulled_from.unwrap_or(point);
                 if (point.0 - from.0).abs() > SLACK {
                     self.hold(match action {
                         Action::Mute => Action::Level,
                         Action::MuteMicrophone => Action::MicrophoneLevel,
                         Action::MuteApp(i) => Action::App(i),
+                        Action::Sun(i) => Action::Light(i),
                         other => other,
                     });
                     self.drag(point, false);
@@ -1185,8 +1314,10 @@ impl App {
         self.captured = self.hit(point);
         self.pulled_from = Some(point);
         match self.captured {
-            Some(slider @ (Action::Level | Action::MicrophoneLevel | Action::App(_) | Action::Seek)) => {
-                self.hold(slider);
+            Some(slider) if slider.slides() => self.hold(slider),
+            // The new point is in the hand already.
+            Some(Action::Chart) => {
+                self.captured = self.store.settings.curve.add(ui::chart_at(point)).map(Action::Point);
             }
             Some(Action::Edit(kind)) if self.store.settings.buttons.contains(&kind) => {
                 self.carried = Some(Carried { kind, from: point, at: point, moving: false });
@@ -1213,7 +1344,8 @@ impl App {
         }
         if carried {
             self.store.save();
-        } else if let Some(action) = target.filter(|a| self.hit(point) == Some(*a)) {
+        // A point may be let go anywhere.
+        } else if let Some(action) = target.filter(|a| matches!(a, Action::Point(_)) || self.hit(point) == Some(*a)) {
             self.act(action);
         }
         self.hover(self.hit(point), false);
@@ -1222,14 +1354,14 @@ impl App {
 
     /// The slider doesn't go away from under the mouse.
     fn keep_peek(&self) {
-        if self.page == Page::Peek {
+        if self.page.slim() {
             self.set_timer(TIMER_PEEK, PEEK_STAYS_MS);
         }
     }
 
     fn peek_over(&mut self) {
         self.stop_timer(TIMER_PEEK);
-        if self.page != Page::Peek {
+        if !self.page.slim() {
             return;
         }
         let (mut mouse, mut window) = (POINT::default(), RECT::default());
@@ -1251,17 +1383,20 @@ impl App {
             VK_RIGHT => 1,
             _ => 0,
         };
-        let slider = |a: &Action| matches!(a, Action::Level | Action::MicrophoneLevel | Action::App(_) | Action::Seek);
         match (key, self.pointer.focus) {
-            (VK_ESCAPE | VK_BACK, _) if self.page.depth() > 0 => self.turn_page(self.page.parent()),
+            (VK_ESCAPE | VK_BACK, _) if self.page.depth() > 0 => self.turn_page(self.parent()),
             (VK_ESCAPE, _) => self.close(),
-            (VK_LEFT | VK_RIGHT, Some(focus)) if slider(&focus) => self.step(focus, side),
+            (VK_LEFT | VK_RIGHT, Some(focus)) if focus.slides() => self.step(focus, side),
             (VK_LEFT | VK_RIGHT, Some(Action::Edit(kind))) if self.store.settings.buttons.contains(&kind) => {
                 let s = &mut self.store.settings;
                 let at = s.buttons.iter().position(|k| *k == kind).unwrap_or(0);
                 s.carry(kind, at.saturating_add_signed(side as isize));
                 self.store.save();
                 self.stale = true;
+            }
+            (VK_DELETE, Some(Action::Point(i))) => self.remove_point(i),
+            (VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN, Some(Action::Point(i))) => {
+                self.shift_point(i, (side, (key == VK_UP) as i32 - (key == VK_DOWN) as i32));
             }
             (VK_TAB | VK_DOWN | VK_UP | VK_RIGHT | VK_LEFT, focus) if !self.hits.is_empty() => {
                 let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
@@ -1276,7 +1411,9 @@ impl App {
 
     /// The buttons one after another, from the top down.
     fn next_focus(&self, focus: Option<Action>, back: bool) -> Option<Action> {
-        let mut places: Vec<_> = self.hits.iter().map(|h| (h.rect.y as i32, h.rect.x as i32, h.action)).collect();
+        // A point can be added only with the mouse.
+        let hits = self.hits.iter().filter(|h| h.action != Action::Chart);
+        let mut places: Vec<_> = hits.map(|h| (h.rect.y as i32, h.rect.x as i32, h.action)).collect();
         places.sort_by_key(|p| (p.0, p.1));
         let count = places.len();
         let current = places.iter().position(|p| Some(p.2) == focus);
@@ -1294,10 +1431,12 @@ impl App {
         if self.gfx.tag != tag {
             self.gfx.tag = tag;
             self.gfx.forget();
+            self.forget_widgets();
             if self.canvas.take().is_some() {
                 self.make_canvas();
             }
         }
+        self.layout_all();
     }
 
     fn theme_changed(&mut self) {
@@ -1306,8 +1445,10 @@ impl App {
         self.style_flyout();
         self.speak();
         self.paint_cover();
-        self.stale = true;
+        self.redraw_widgets();
         self.look_around_soon();
+        // Taskbars on other monitors are turned on and off in the settings of Windows.
+        self.look_for_bars_soon();
     }
 }
 
@@ -1356,17 +1497,22 @@ unsafe extern "system" fn on_moved(_: HWINEVENTHOOK, _: u32, window: HWND, objec
 unsafe extern "system" fn hub_proc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     with(|app| match msg {
         WM_NEWS => app.receive(),
-        WM_KEYS => app.toggle(Page::Main),
-        WM_OPEN => app.show(Page::Main),
+        WM_KEYS => app.toggle(Page::Main, None),
+        WM_OPEN => app.show(Page::Main, None),
         WM_LAYOUT => app.look_around_soon(),
+        WM_GUESTS => app.moved(&Taskbar::all()),
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             app.close();
             app.look_around_soon();
+            app.screens_changed();
         }
         WM_TIMER => match wparam.0 {
             TIMER_PEEK => app.peek_over(),
             TIMER_AROUND => app.look_around(),
             TIMER_SECOND => app.stale = true,
+            TIMER_SCHEDULE => app.tick(),
+            TIMER_BARS => app.look_for_bars(),
+            TIMER_LOOK => app.look_for_screens(),
             _ => {}
         },
         WM_DEVICECHANGE => {
@@ -1374,9 +1520,17 @@ unsafe extern "system" fn hub_proc(window: HWND, msg: u32, wparam: WPARAM, lpara
                 app.from.radios.send(bluetooth::Command::Look);
             }
         }
-        WM_ENDSESSION if wparam.0 != 0 => drop(app.store.save()),
+        WM_ENDSESSION if wparam.0 != 0 => app.remember(),
+        WM_TIMECHANGE => app.tick(),
+        WM_POWERBROADCAST => app.power(wparam.0 as u32, lparam),
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => app.theme_changed(),
-        _ if msg == app.taskbar_created => app.look_around(),
+        _ if msg == app.taskbar_created => {
+            app.look_around();
+            app.look_for_bars();
+        }
+        _ if msg == app.shell_hook && matches!(wparam.0 as u32, HSHELL_WINDOWCREATED | HSHELL_WINDOWDESTROYED) => {
+            app.look_for_bars_soon();
+        }
         _ => {}
     });
     unsafe { DefWindowProcW(window, msg, wparam, lparam) }
@@ -1430,16 +1584,16 @@ unsafe extern "system" fn cover_proc(window: HWND, msg: u32, wparam: WPARAM, lpa
         WM_LBUTTONUP => {
             return on_cover(&|app| {
                 if press(app, false) {
-                    app.toggle(Page::Main);
+                    app.toggle(Page::Main, None);
                 }
             });
         }
         // The right button goes straight to the devices and the programs, the middle one mutes.
-        WM_RBUTTONUP => return on_cover(&|app| app.toggle(Page::Sound)),
+        WM_RBUTTONUP => return on_cover(&|app| app.toggle(Page::Sound, None)),
         WM_MBUTTONUP => {
             return on_cover(&|app| {
                 app.act(Action::Mute);
-                app.peek();
+                app.peek(Page::Peek, None);
             });
         }
         WM_MOUSEWHEEL => return on_cover(&|app| app.wheel_on_cover(wheel_delta(wparam))),
@@ -1466,12 +1620,7 @@ unsafe extern "system" fn flyout_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                 app.drag(point, false);
                 let hover = app.hit(point).filter(|h| app.captured.is_none_or(|c| c == *h));
                 // What is held stays under the mouse, wherever it goes.
-                let slides = |a: &Action| {
-                    matches!(
-                        a,
-                        Action::Level | Action::MicrophoneLevel | Action::App(_) | Action::Seek | Action::Edit(_)
-                    )
-                };
+                let slides = |a: &Action| a.slides() || matches!(a, Action::Edit(_) | Action::Point(_));
                 app.hover(app.captured.filter(slides).or(hover), app.captured.is_some());
             });
         }
@@ -1498,6 +1647,13 @@ unsafe extern "system" fn flyout_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                 if app.forget().is_some() {
                     (app.carried, app.seeking) = (None, None);
                     app.keep_peek();
+                }
+            });
+        }
+        WM_RBUTTONUP => {
+            with(|app| {
+                if let Some(Action::Point(i)) = app.hit(app.point(lparam)).filter(|_| app.captured.is_none()) {
+                    app.remove_point(i);
                 }
             });
         }
