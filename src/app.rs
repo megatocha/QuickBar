@@ -524,7 +524,8 @@ impl App {
             if ms == 0.0 {
                 *tween = Tween::at(to);
             } else if tween.target() != to {
-                tween.go(to, ms);
+                // The mark has a longer way than a knob.
+                tween.go(to, if flag == Flag::Accent { PAGE_MS } else { ms });
             }
         }
     }
