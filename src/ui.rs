@@ -1,13 +1,16 @@
 //! What everything looks like. Draws on a canvas and returns clickable areas, knows nothing about windows.
 
 mod light;
+mod strip;
 
 pub use light::*;
+pub use strip::*;
 
 use crate::PROGRAM;
 use crate::audio::{self, Form, Sound};
 use crate::bluetooth::{Bluetooth, Kind as DeviceKind, Link};
 use crate::icons;
+use crate::keys::Pair;
 use crate::lang::{Lang, fill};
 use crate::media::{Cover, Program, Sizes, Track};
 use crate::monitors::Monitor;
@@ -174,6 +177,7 @@ pub enum Action {
     OpenLanguages,
     OpenLight,
     OpenSchedule,
+    OpenTyping,
     Back,
     // Settings.
     Edit(Kind),
@@ -191,6 +195,14 @@ pub enum Action {
     Tray,
     Autostart,
     AutoUpdate,
+    // The languages of the keyboard.
+    /// One of them on the strip.
+    Layout(usize),
+    SpaceKeys,
+    PairKeys,
+    CapsKey,
+    Badge,
+    WindowsLanguages,
     // The brightness.
     LightSlider,
     Together,
@@ -350,10 +362,15 @@ pub enum Flag {
     RepeatOne,
     /// The buttons for one percent.
     Fine,
+    /// What changes the language of the keyboard.
+    Space,
+    Pair,
+    Caps,
+    Badge,
 }
 
 impl Flag {
-    pub const COUNT: usize = Kind::ALL.len() + 21;
+    pub const COUNT: usize = Kind::ALL.len() + 25;
 
     pub fn index(self) -> usize {
         let after = |i| Kind::ALL.len() + i;
@@ -380,6 +397,10 @@ impl Flag {
             Self::RepeatOne => after(18),
             Self::Fine => after(19),
             Self::Update => after(20),
+            Self::Space => after(21),
+            Self::Pair => after(22),
+            Self::Caps => after(23),
+            Self::Badge => after(24),
         }
     }
 }
@@ -428,6 +449,8 @@ pub struct State<'a> {
     /// The minute of the day, and how Windows writes one.
     pub clock: f32,
     pub tell: fn(u32) -> String,
+    /// The keys that change the language in Windows besides Win+Space.
+    pub pair: Option<Pair>,
     /// The tallest the window may be.
     pub room: f32,
     pub on: &'a [f32; Flag::COUNT],
@@ -1829,7 +1852,7 @@ pub fn devices_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
 
 /// The rows and the air under them.
 fn settings_content(updates: bool) -> f32 {
-    (11 + updates as usize) as f32 * STEP + 8.0
+    (12 + updates as usize) as f32 * STEP + 8.0
 }
 
 /// `updates` is whether this exe can update itself.
@@ -1861,34 +1884,39 @@ fn settings_rows(p: &mut Page, s: &State, top: f32) {
     let whole = |y: f32| Rect::new(PAD, y - STEP / 2.0, INNER, STEP);
     let name = |p: &mut Page, i: usize, text: &str| p.c.text(text, BODY, MARGIN, row(i), Align::Left, t.text);
 
-    for (i, text, action) in [(0, lang.buttons, Action::OpenButtons), (1, lang.brightness, Action::OpenLight)] {
+    let pages = [
+        (0, lang.buttons, Action::OpenButtons),
+        (1, lang.brightness, Action::OpenLight),
+        (2, lang.typing, Action::OpenTyping),
+    ];
+    for (i, text, action) in pages {
         p.button(whole(row(i)), 12.0, action);
         name(p, i, text);
         p.c.text(glyph::NEXT, Font::icon(12.0), RIGHT - 6.0, row(i), Align::Center, t.muted);
     }
     let toggles = [
-        (2, lang.captions, Flag::Captions, Action::Captions),
-        (3, lang.player, Flag::Player, Action::Player),
-        (4, lang.microphone_slider, Flag::Microphone, Action::Microphone),
-        (6, lang.fine, Flag::Fine, Action::Fine),
-        (8, lang.keys, Flag::Keys, Action::Keys),
-        (9, lang.tray, Flag::Tray, Action::Tray),
-        (10, lang.autostart, Flag::Autostart, Action::Autostart),
-        (11, lang.auto_update, Flag::Update, Action::AutoUpdate),
+        (3, lang.captions, Flag::Captions, Action::Captions),
+        (4, lang.player, Flag::Player, Action::Player),
+        (5, lang.microphone_slider, Flag::Microphone, Action::Microphone),
+        (7, lang.fine, Flag::Fine, Action::Fine),
+        (9, lang.keys, Flag::Keys, Action::Keys),
+        (10, lang.tray, Flag::Tray, Action::Tray),
+        (11, lang.autostart, Flag::Autostart, Action::Autostart),
+        (12, lang.auto_update, Flag::Update, Action::AutoUpdate),
     ];
     for (i, text, flag, action) in toggles.into_iter().take(if s.updates { 8 } else { 7 }) {
         name(p, i, text);
         p.toggle(whole(row(i)), row(i), s.on(flag), action);
     }
-    name(p, 5, lang.slider_color);
+    name(p, 6, lang.slider_color);
     let colors = [(lang.neutral, Action::Accent(false)), (lang.accent, Action::Accent(true))];
-    p.segments(row(5), colors, s.on(Flag::Accent));
-    name(p, 7, lang.wheel_step);
+    p.segments(row(6), colors, s.on(Flag::Accent));
+    name(p, 8, lang.wheel_step);
     let step = s.settings.step;
     let dim = |more: bool| if more { t.text } else { t.faint };
-    p.icon_button(glyph::MINUS, (RIGHT - 82.0, row(7)), Action::SmallerStep, dim(step > STEPS[0]));
-    p.c.text(&lang.percentage(step as f32), SMALL, RIGHT - 45.0, row(7), Align::Center, t.text);
-    p.icon_button(glyph::PLUS, (RIGHT - 8.0, row(7)), Action::LargerStep, dim(step < STEPS[STEPS.len() - 1]));
+    p.icon_button(glyph::MINUS, (RIGHT - 82.0, row(8)), Action::SmallerStep, dim(step > STEPS[0]));
+    p.c.text(&lang.percentage(step as f32), SMALL, RIGHT - 45.0, row(8), Align::Center, t.text);
+    p.icon_button(glyph::PLUS, (RIGHT - 8.0, row(8)), Action::LargerStep, dim(step < STEPS[STEPS.len() - 1]));
 }
 
 // The page where the round buttons are chosen.
@@ -2059,6 +2087,7 @@ mod tests {
         seen.extend(
             [Flag::Microphone, Flag::Captions, Flag::Keys, Flag::Tray, Flag::Autostart, Flag::Update].map(Flag::index),
         );
+        seen.extend([Flag::Space, Flag::Pair, Flag::Caps, Flag::Badge].map(Flag::index));
         seen.sort();
         assert_eq!(seen, (0..Flag::COUNT).collect::<Vec<_>>());
     }

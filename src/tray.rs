@@ -1,4 +1,5 @@
-//! Finds the network and sound icons on the taskbar. Our transparent window lies over them and takes the clicks.
+//! Finds the network and sound icons on the taskbar, and the three letters of the language. Our transparent windows
+//! lie over them and take the clicks.
 //!
 //! XAML draws them, so there are no windows there, only UI Automation knows where they are. It takes tens of
 //! milliseconds to answer, so it is asked in a thread, and only when something has moved.
@@ -13,6 +14,8 @@ use windows::core::Result;
 
 const LAST: &str = "SystemTray.OmniButtonRight";
 const OTHERS: &str = "SystemTray.AccentButton";
+/// The language, but also programs and the arrow that shows the hidden ones.
+const PLAIN: &str = "SystemTray.NormalButton";
 /// Icons that belong together stand closer than this, in units of 1/96 inch.
 const GAP: f32 = 12.0;
 /// The button of Windows is this much wider than its icons on both sides.
@@ -33,6 +36,8 @@ pub struct Icons {
     pub button: Zone,
     pub network: Option<Zone>,
     pub sound: Zone,
+    /// The letters of the language, there are some if Windows has several of them.
+    pub language: Option<Zone>,
 }
 
 pub struct Tray {
@@ -74,6 +79,8 @@ impl Tray {
 struct Button {
     /// It is the last one, on a computer without a battery that is the sound.
     last: bool,
+    /// It doesn't belong to the button with the network and the sound.
+    plain: bool,
     /// Its picture is a letter of the font with icons.
     glyph: String,
     zone: Zone,
@@ -84,6 +91,7 @@ fn buttons(automation: &IUIAutomation, taskbar: HWND, origin: i32) -> Result<Vec
         let is = |property, name: &str| automation.CreatePropertyCondition(property, &VARIANT::from(name));
         let class = UIA_ClassNamePropertyId;
         let either = automation.CreateOrCondition(&is(class, LAST)?, &is(class, OTHERS)?)?;
+        let either = automation.CreateOrCondition(&either, &is(class, PLAIN)?)?;
         let cache = automation.CreateCacheRequest()?;
         for property in [class, UIA_BoundingRectanglePropertyId, UIA_NamePropertyId, UIA_IsOffscreenPropertyId] {
             cache.AddProperty(property)?;
@@ -106,7 +114,8 @@ fn buttons(automation: &IUIAutomation, taskbar: HWND, origin: i32) -> Result<Vec
                 }
             }
             let zone = Zone { start: r.left - origin, end: r.right - origin };
-            all.push(Button { last: element.CachedClassName()? == LAST, glyph, zone });
+            let class = element.CachedClassName()?;
+            all.push(Button { last: class == LAST, plain: class == PLAIN, glyph, zone });
         }
         Ok(all)
     }
@@ -114,7 +123,10 @@ fn buttons(automation: &IUIAutomation, taskbar: HWND, origin: i32) -> Result<Vec
 
 /// The icons that stand side by side with the sound. On its left is the network, on its right may be the battery.
 fn icons(buttons: &[Button], gap: i32, edge: i32) -> Option<Icons> {
-    let mut all: Vec<_> = buttons.iter().filter(|b| b.zone.end > b.zone.start).collect();
+    let seen = || buttons.iter().filter(|b| b.zone.end > b.zone.start);
+    // Icons are letters too, but of an alphabet of their own.
+    let language = seen().find(|b| b.plain && b.glyph.chars().next().is_some_and(char::is_alphabetic));
+    let mut all: Vec<_> = seen().filter(|b| !b.plain).collect();
     all.sort_by_key(|b| b.zone.start);
     let sound = all.iter().position(|b| VOLUME.contains(&&*b.glyph)).or(all.iter().position(|b| b.last))?;
     let close = |left: &Button, right: &Button| right.zone.start - left.zone.end <= gap;
@@ -129,6 +141,7 @@ fn icons(buttons: &[Button], gap: i32, edge: i32) -> Option<Icons> {
         button: Zone { start: all[first].zone.start - edge, end: all[last].zone.end + edge },
         network: (first < sound).then(|| all[sound - 1].zone),
         sound: all[sound].zone,
+        language: language.map(|b| b.zone),
     })
 }
 
@@ -139,19 +152,24 @@ mod tests {
     #[test]
     fn icons_next_to_the_sound_belong_to_it() {
         let z = |start, end| Zone { start, end };
-        let b = |last, glyph: &str, start, end| Button { last, glyph: glyph.into(), zone: z(start, end) };
+        let b = |last, glyph: &str, start, end| Button { last, plain: false, glyph: glyph.into(), zone: z(start, end) };
         // As it is on 24H2: something far away, the network, the sound.
         let far = || b(false, "\u{E971}", 1600, 1624);
         let all = [far(), b(false, "\u{E839}", 1761, 1785), b(true, "\u{E995}", 1789, 1813)];
-        let found = Icons { button: z(1757, 1817), network: Some(z(1761, 1785)), sound: z(1789, 1813) };
+        let found = Icons { button: z(1757, 1817), network: Some(z(1761, 1785)), sound: z(1789, 1813), language: None };
         assert_eq!(icons(&all, 12, 4), Some(found));
-        let alone = Icons { button: z(1785, 1817), network: None, sound: z(1789, 1813) };
+        let alone = Icons { button: z(1785, 1817), network: None, sound: z(1789, 1813), language: None };
         assert_eq!(icons(&all[2..], 12, 4), Some(alone));
         assert_eq!(icons(&[far()], 12, 4), None);
         // With a battery there are three of them, and UI Automation keeps no order.
         let all = [b(true, "\u{E859}", 200, 224), b(false, "\u{E701}", 144, 168), b(false, "\u{E74F}", 172, 196)];
-        let found = Icons { button: z(140, 228), network: Some(z(144, 168)), sound: z(172, 196) };
+        let found = Icons { button: z(140, 228), network: Some(z(144, 168)), sound: z(172, 196), language: None };
         assert_eq!(icons(&all, 12, 4), Some(found));
+        // The language stands right beside them, and the arrow and other programs beside it.
+        let plain = |glyph, start, end| Button { plain: true, ..b(false, glyph, start, end) };
+        let [last, network, sound] = all;
+        let all = [plain("\u{E971}", 64, 96), plain("РУС", 96, 140), plain("", 40, 64), last, network, sound];
+        assert_eq!(icons(&all, 12, 4), Some(Icons { language: Some(z(96, 140)), ..found }));
     }
 
     #[test]

@@ -9,7 +9,9 @@ use barkit::gfx::{Align, Canvas, Color, Font, Gfx, Image, Rect};
 use barkit::theme::Theme;
 use quickbar::audio::{App, Device as Output, Form, Sound, Volume};
 use quickbar::bluetooth::{Bluetooth, Device, Kind as DeviceKind, Link};
+use quickbar::keys::Pair;
 use quickbar::lang::Lang;
+use quickbar::layouts::Layout;
 use quickbar::media::{Cover, Other, Program, Repeat, Track};
 use quickbar::monitors::Monitors;
 use quickbar::network::{Network, Reach};
@@ -18,7 +20,7 @@ use quickbar::settings::{Kind, Settings};
 use quickbar::tray::Zone;
 use quickbar::ui::{
     self, Action, Change, Charge, Desk, Flag, Held, Hit, Knob, Patch, Picker, Pointer, Sheet, Side, Sign, Speaker,
-    State, Veil,
+    State, Strip, Veil,
 };
 use shared::{Picture, save};
 use std::path::Path;
@@ -130,6 +132,9 @@ impl World {
             Flag::Sun,
             Flag::Louder,
             Flag::Shuffle,
+            Flag::Space,
+            Flag::Pair,
+            Flag::Badge,
         ] {
             flags[on.index()] = 1.0;
         }
@@ -217,6 +222,7 @@ impl World {
             charge: self.charge,
             clock: 15.4 * 60.0,
             tell: |minute| format!("{}:{:02}", minute / 60, minute % 60),
+            pair: Some(Pair::AltShift),
             room: self.room,
             on: &self.flags,
             held: Held::default(),
@@ -244,6 +250,33 @@ fn veil(gfx: &Gfx, theme: &Theme, blur: u32, (hover, sun, silence): (f32, f32, f
             [Flag::Louder, Flag::Loudest].iter().any(|flag| flag.index() == i) as u8 as f32
         }));
         ui::veil(c, theme, Veil { hover, press: 0.0, patches, sound: zone(32.0, 56.0), speaker });
+    });
+    c
+}
+
+/// The languages of the keyboard, with the mark at `mark`.
+fn strip(gfx: &Gfx, theme: &Theme, blur: u32, all: &[Layout], look: (f32, bool, Pointer)) -> Canvas {
+    let (mark, numbers, pointer) = look;
+    let strip = Strip { layouts: all, mark, numbers, room: 900.0 };
+    let (sheet, (w, h)) = (theme.sheet, strip.size());
+    let back = Color::hex(blur, 1.0).mix(Color(sheet.0, sheet.1, sheet.2, 1.0), sheet.3);
+    let mut c = Canvas::new(gfx, (w * SCALE) as i32, (h * SCALE) as i32, SCALE).unwrap();
+    let sheet = Sheet { theme, lang: Lang::ENGLISH, pointer, glow: &[], height: h, scroll: 0.0 };
+    c.paint(back, |c| drop(ui::strip(c, sheet, &strip)));
+    c
+}
+
+fn layouts(all: &[(&str, &str)]) -> Vec<Layout> {
+    all.iter().map(|(code, name)| Layout { handle: 0, code: (*code).into(), name: (*name).into() }).collect()
+}
+
+/// The letters of Windows on the taskbar with the light over them.
+fn badge(gfx: &Gfx, theme: &Theme, blur: u32, hover: f32) -> Canvas {
+    let size = |v: f32| (v * SCALE) as i32;
+    let mut c = Canvas::new(gfx, size(44.0), size(48.0), SCALE).unwrap();
+    c.paint(Color::hex(blur, 1.0), |c| {
+        c.text("ENG", Font::small(12.0), 22.0, 24.0, Align::Center, theme.text);
+        ui::badge(c, theme, hover, 0.0);
     });
     c
 }
@@ -458,6 +491,21 @@ fn main() -> windows::core::Result<()> {
             "languages".into(),
             draw(ui::languages_height(), none, &|c, sheet| ui::languages_page(c, sheet, &s)),
         ));
+        all.push(("typing".into(), draw(ui::typing_height(&s), none, &|c, sheet| ui::typing_page(c, sheet, &s))));
+        let four = [("ENG", "English"), ("DEU", "Deutsch"), ("УКР", "Українська"), ("РУС", "Русский")];
+        let twins = [("ENG", "United States-International"), ("ENG", "United Kingdom"), ("日本語", "日本語")];
+        let over = Pointer { hover: Some(Action::Layout(1)), ..none };
+        for (name, all_of_them, look) in [
+            ("strip", &four[..], (3.0, true, none)),
+            ("strip-half", &four, (0.4, true, none)),
+            ("strip-mouse", &four, (3.0, false, over)),
+            ("strip-twins", &twins, (0.0, true, none)),
+        ] {
+            all.push((name.into(), strip(&gfx, &theme, blur, &layouts(all_of_them), look)));
+        }
+        for (name, hover) in [("badge", 0.0), ("badge-hover", 1.0)] {
+            all.push((name.into(), badge(&gfx, &theme, blur, hover)));
+        }
         all.iter().for_each(|(name, c)| save(c, &dir, &format!("{name}-{suffix}")));
 
         // All of them on one sheet, to look at once.

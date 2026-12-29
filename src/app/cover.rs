@@ -126,8 +126,12 @@ impl App {
     pub(super) fn place_cover(&mut self, icons: Option<Icons>) {
         let Some(cover) = &mut self.cover else { return };
         cover.icons = icons;
+        let bar = cover.bar;
+        self.place_badge(bar, icons.and_then(|i| i.language));
+        let Some(cover) = &mut self.cover else { return };
         // Without the icons there is nothing to cover, and their own clicks must go through.
-        let Some(icons) = icons.filter(|_| !cover.bar.vertical()) else {
+        let Some(icons) = icons.filter(|_| !bar.vertical() && self.store.settings.tray) else {
+            cover.canvas = None;
             let _ = unsafe { ShowWindow(cover.window, SW_HIDE) };
             return;
         };
@@ -205,7 +209,7 @@ impl App {
 
     /// Many events in a row make one look.
     pub(super) fn look_behind_soon(&self) {
-        if self.cover.as_ref().is_some_and(|c| c.icons.is_some()) {
+        if self.cover.as_ref().is_some_and(|c| c.canvas.is_some()) {
             self.set_timer(TIMER_BEHIND, BEHIND_MS);
         }
     }
@@ -370,7 +374,8 @@ unsafe extern "system" fn on_behind(_: HWINEVENTHOOK, event: u32, window: HWND, 
         return;
     }
     with(|app| {
-        let _ = unsafe { PostMessageW(Some(app.hub), WM_BEHIND, WPARAM(0), LPARAM(0)) };
+        let front = WPARAM((event == EVENT_SYSTEM_FOREGROUND) as usize);
+        let _ = unsafe { PostMessageW(Some(app.hub), WM_BEHIND, front, LPARAM(0)) };
     });
 }
 

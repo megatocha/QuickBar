@@ -149,6 +149,18 @@ texts! {
     wheel_step,
     keys,
     tray,
+    /// The languages of the keyboard, not the one of the program.
+    typing,
+    /// What a short press of the keys does, and what to do for the other languages.
+    typing_press,
+    typing_hold,
+    win_space,
+    /// Caps Lock itself works with Shift then.
+    caps_hint,
+    /// The three letters of the language on the taskbar.
+    badge,
+    /// Opens the settings of Windows.
+    windows_languages,
     autostart,
     auto_update,
     language,

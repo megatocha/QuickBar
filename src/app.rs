@@ -1,22 +1,25 @@
 //! Windows and the main loop. The thread sleeps in `GetMessage` while nothing happens;
 //! frames are drawn only when something has changed or an animation is running.
 
+mod badge;
 mod cover;
 mod fade;
 mod light;
+mod strip;
 
 use crate::PROGRAM;
 use crate::audio::{self, Audio, Sound, stepped};
 use crate::bluetooth::{self, Bluetooth, Link, Radios};
 use crate::exe;
 use crate::hand::{Hand, Place};
-use crate::keys::{self, Keys};
+use crate::keys::{self, Keys, Press};
 use crate::media::{self, Media, Repeat, Track};
 use crate::network::{self, Network, Networks};
 use crate::settings::{Kind, Settings, Store};
 use crate::switches::{self, States, Switches};
 use crate::tray::Tray;
 use crate::ui::{self, Action, Flag, Held, Hit, Picker, Pointer, Side};
+use badge::Badge;
 use barkit::anim::{self, Tween};
 use barkit::gfx::{Canvas, Gfx};
 use barkit::radio::{RadioWatch, radio_event};
@@ -33,6 +36,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
+use strip::Strip;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
@@ -47,13 +51,13 @@ pub const HUB_CLASS: PCWSTR = w!("QuickBar.Hub");
 const FLYOUT_CLASS: PCWSTR = w!("QuickBar.Flyout");
 /// A second launch of the program asks the first one to show its window.
 pub const WM_OPEN: u32 = WM_APP + 1;
-/// Win+A.
+/// Win+A and the keys for the languages, see `Press`.
 const WM_KEYS: u32 = WM_APP + 2;
 /// One of the threads has an answer.
 const WM_NEWS: u32 = WM_APP + 3;
 /// The clock area has moved.
 const WM_LAYOUT: u32 = WM_APP + 4;
-/// What is behind the taskbar may have changed.
+/// What is behind the taskbar may have changed. 1 means another window came to the front.
 const WM_BEHIND: u32 = WM_APP + 5;
 
 const STARTUP: Startup = Startup(w!("QuickBar"));
@@ -67,6 +71,7 @@ const TIMER_LOOK: usize = 6;
 const TIMER_LOUPE: usize = 7;
 const TIMER_REPEAT: usize = 8;
 const TIMER_UPDATE: usize = 9;
+const TIMER_STRIP: usize = 10;
 
 /// The mouse has to stand still this long for the loupe.
 const LOUPE_MS: u32 = 350;
@@ -126,6 +131,8 @@ enum Page {
     Languages,
     Light,
     Schedule,
+    /// The languages of the keyboard.
+    Typing,
 }
 
 impl Page {
@@ -144,13 +151,14 @@ impl Page {
             Self::Languages => Action::OpenLanguages,
             Self::Light => Action::OpenLight,
             Self::Schedule => Action::OpenSchedule,
+            Self::Typing => Action::OpenTyping,
             _ => Action::OpenSettings,
         }
     }
 
     /// A strip at the bottom.
     fn footer(self) -> bool {
-        matches!(self, Self::Main | Self::Player | Self::Sound | Self::Devices | Self::Settings)
+        matches!(self, Self::Main | Self::Player | Self::Sound | Self::Devices | Self::Settings | Self::Typing)
     }
 
     /// Deeper pages come from the right.
@@ -158,7 +166,7 @@ impl Page {
         match self {
             Self::Peek | Self::Glow | Self::Main => 0,
             Self::Player | Self::Sound | Self::Devices | Self::Settings => 1,
-            Self::Buttons | Self::Languages | Self::Light => 2,
+            Self::Buttons | Self::Languages | Self::Light | Self::Typing => 2,
             Self::Schedule => 3,
         }
     }
@@ -235,6 +243,8 @@ struct App {
     keys: Option<Keys>,
     tray: Tray,
     cover: Option<Cover>,
+    badge: Option<Badge>,
+    strip: Strip,
     /// The taskbar is on the move.
     settling: bool,
     radio_watch: Option<RadioWatch>,
@@ -330,9 +340,11 @@ pub fn run(store: Store, updates: Option<Fetch>) -> Result<Exit> {
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let cursor = LoadCursorW(None, IDC_ARROW)?;
-        for (name, proc) in
-            [(HUB_CLASS, hub_proc as unsafe extern "system" fn(_, _, _, _) -> _), (FLYOUT_CLASS, flyout_proc)]
-        {
+        for (name, proc) in [
+            (HUB_CLASS, hub_proc as unsafe extern "system" fn(_, _, _, _) -> _),
+            (FLYOUT_CLASS, flyout_proc),
+            (strip::STRIP_CLASS, strip::strip_proc),
+        ] {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(proc),
                 hInstance: instance,
@@ -342,6 +354,7 @@ pub fn run(store: Store, updates: Option<Fetch>) -> Result<Exit> {
             });
         }
         cover::register(instance, cursor);
+        badge::register(instance, cursor);
         let window = |extended, class, style| {
             let (name, instance) = (w!("QuickBar"), Some(instance));
             CreateWindowExW(extended, class, name, style, 0, 0, 0, 0, None, None, instance, None)
@@ -350,6 +363,9 @@ pub fn run(store: Store, updates: Option<Fetch>) -> Result<Exit> {
         let hub = window(WS_EX_TOOLWINDOW, HUB_CLASS, WS_POPUP)?;
         // Without a frame Windows paints dull gray instead of blurring. WM_NCCALCSIZE removes the frame itself.
         let flyout = window(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, FLYOUT_CLASS, WS_POPUP | WS_THICKFRAME)?;
+
+        let silent = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+        let strip = window(silent, strip::STRIP_CLASS, WS_POPUP | WS_THICKFRAME)?;
 
         let target = hub.0 as isize;
         let news = move || {
@@ -361,6 +377,7 @@ pub fn run(store: Store, updates: Option<Fetch>) -> Result<Exit> {
         let auto = store.settings.update;
         let updater = updates.and_then(|fetch| Updater::start(PROGRAM, fetch, auto, news));
         let still = Tween::at(0.0);
+        let strip = Strip::new(strip, store.layouts.clone(), news);
         let mut app = App {
             gfx: Gfx::new(store.settings.lang().tag)?,
             theme: Theme::current(),
@@ -389,6 +406,8 @@ pub fn run(store: Store, updates: Option<Fetch>) -> Result<Exit> {
             keys: None,
             tray: Tray::new(news),
             cover: None,
+            badge: None,
+            strip,
             settling: false,
             radio_watch: None,
             notches: 0,
@@ -496,7 +515,7 @@ impl App {
     fn try_restart(&mut self) {
         // Only this program keeps the computer awake, and only it knows about the brightness set by hand. When
         // any of it ends, `restart_soon` is called again.
-        if self.canvas.is_some() || self.awake || self.by_hand() {
+        if self.canvas.is_some() || self.strip.shown() || self.awake || self.by_hand() {
             return self.stop_timer(TIMER_UPDATE);
         }
         // Nobody tells when a game is over, so the timer goes on.
@@ -586,6 +605,7 @@ impl App {
             self.found(icons);
         }
         self.receive_lights();
+        self.receive_layouts();
         self.sync_flags(TOGGLE_MS);
         self.stale = true;
     }
@@ -634,6 +654,10 @@ impl App {
             Flag::Update => s.update,
             Flag::Accent => s.accent,
             Flag::Fine => s.fine,
+            Flag::Space => s.space,
+            Flag::Pair => s.pair,
+            Flag::Caps => s.caps,
+            Flag::Badge => s.badge,
             Flag::Shuffle => self.track.as_ref().is_some_and(|t| t.shuffle == Some(true)),
             Flag::Repeat => self.repeat() != Repeat::Off,
             Flag::RepeatOne => self.repeat() == Repeat::One,
@@ -649,7 +673,9 @@ impl App {
         let more = [Flag::Microphone, Flag::Captions, Flag::Keys, Flag::Tray, Flag::Autostart, Flag::Update];
         let lights = [Flag::Light, Flag::Together, Flag::Sun, Flag::Louder, Flag::Loudest, Flag::Accent, Flag::Fine];
         let modes = [Flag::Shuffle, Flag::Repeat, Flag::RepeatOne];
-        for flag in Kind::ALL.map(Flag::Button).into_iter().chain(rest).chain(more).chain(lights).chain(modes) {
+        let typing = [Flag::Space, Flag::Pair, Flag::Caps, Flag::Badge];
+        let all = Kind::ALL.map(Flag::Button).into_iter().chain(rest).chain(more).chain(lights).chain(modes);
+        for flag in all.chain(typing) {
             let to = self.on(flag) as u8 as f32;
             let tween = &mut self.flags[flag.index()];
             if ms == 0.0 {
@@ -674,24 +700,25 @@ impl App {
 
     // ------------------------------------------------------------ in the place of the window of Windows
 
-    /// Takes Win+A and the icons, or gives them back, as the settings say.
+    /// Takes the keys and the icons, or gives them back, as the settings say.
     fn take_over(&mut self) {
-        if !self.store.settings.keys {
-            self.keys = None;
-        } else if self.keys.is_none() {
-            self.keys = Keys::new(self.hub, WM_KEYS);
-        }
-        if self.store.settings.tray {
+        self.catch_keys();
+        if self.over_icons() {
             self.look_around();
         } else {
-            self.cover = None;
+            (self.cover, self.badge) = (None, None);
         }
+    }
+
+    /// Something of ours lies on the taskbar.
+    fn over_icons(&self) -> bool {
+        self.store.settings.tray || self.store.settings.badge
     }
 
     /// Finds the taskbar and asks where the icons are. Also called after explorer restarts.
     fn look_around(&mut self) {
         self.stop_timer(TIMER_AROUND);
-        if !self.store.settings.tray {
+        if !self.over_icons() {
             return;
         }
         let bar = Taskbar::find();
@@ -723,15 +750,22 @@ impl App {
     // ------------------------------------------------------------ flyout
 
     fn style_flyout(&mut self) {
+        self.backdrop = self.style(self.flyout);
+        self.style(self.strip.window);
+    }
+
+    /// Tells whether what is behind the window is blurred.
+    fn style(&self, window: HWND) -> bool {
         let set = |attribute, value: i32| unsafe {
-            DwmSetWindowAttribute(self.flyout, attribute, &raw const value as _, 4).is_ok()
+            DwmSetWindowAttribute(window, attribute, &raw const value as _, 4).is_ok()
         };
         set(DWMWA_USE_IMMERSIVE_DARK_MODE, self.theme.dark as i32);
         set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
         // The first version of Windows 11 (21H2) doesn't know this attribute.
-        self.backdrop = set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW.0) && Theme::transparency();
+        let backdrop = set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW.0) && Theme::transparency();
         let all = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
-        let _ = unsafe { DwmExtendFrameIntoClientArea(self.flyout, &all) };
+        let _ = unsafe { DwmExtendFrameIntoClientArea(window, &all) };
+        backdrop
     }
 
     /// The whole window is open and stays.
@@ -741,6 +775,9 @@ impl App {
 
     fn show(&mut self, page: Page) {
         let Some(bar) = Taskbar::find() else { return };
+        if page == Page::Typing {
+            self.catch_keys();
+        }
         self.home = Some(bar);
         self.light_from = Page::Main;
         (self.page, self.turn, self.settled, self.scroll) = (page, None, false, Tween::at(0.0));
@@ -826,11 +863,7 @@ impl App {
         }
         self.canvas = Canvas::new(&self.gfx, w, h, bar.scale).ok();
         self.drop_layer();
-        // The mouse goes through the layer, to the window.
-        let (class, style, through) = (w!("STATIC"), WS_CHILD | WS_VISIBLE, WS_EX_LAYERED | WS_EX_TRANSPARENT);
-        let layer =
-            unsafe { CreateWindowExW(through, class, None, style, 0, 0, w, h, Some(self.flyout), None, None, None) };
-        self.layer = layer.ok();
+        self.layer = layer(self.flyout, (w, h));
     }
 
     fn drop_layer(&mut self) {
@@ -915,6 +948,7 @@ impl App {
             charge: self.charge(),
             clock: shell::clock(),
             tell: shell::time_of_day,
+            pair: self.strip.pair,
             room: self.room(),
             on: &[0.0; Flag::COUNT],
             held: Held {
@@ -944,6 +978,7 @@ impl App {
             Page::Languages => ui::languages_height(),
             Page::Light => ui::light_height(&s),
             Page::Schedule => ui::SCHEDULE_HEIGHT,
+            Page::Typing => ui::typing_height(&s),
         }
     }
 
@@ -1064,11 +1099,7 @@ impl App {
         let state = ui::State { on: &on, apps: &apps, pickers, ..self.state() };
         let theme = self.sheet_theme();
         let lang = self.store.settings.lang();
-        let glow: Vec<_> = self
-            .glow
-            .iter()
-            .map(|(action, hover, press)| ui::Glow { action: *action, hover: hover.value(), press: press.value() })
-            .collect();
+        let glow = lights(&self.glow);
         let sheet =
             ui::Sheet { theme: &theme, lang, pointer: self.pointer, glow: &glow, height, scroll: self.scroll.value() };
         let mut hits = Vec::new();
@@ -1086,6 +1117,7 @@ impl App {
                 Page::Languages => ui::languages_page(c, sheet, &state),
                 Page::Light => ui::light_page(c, sheet, &state),
                 Page::Schedule => ui::schedule_page(c, sheet, &state),
+                Page::Typing => ui::typing_page(c, sheet, &state),
             };
         });
         hits
@@ -1098,6 +1130,8 @@ impl App {
             || self.moving != Moving::default()
             || self.moving() != Moving::default()
             || (self.open.target() == 0.0 && self.canvas.is_some())
+            || self.strip.animating()
+            || self.badge.as_ref().is_some_and(Badge::moving)
     }
 
     fn moving(&self) -> Moving {
@@ -1123,6 +1157,8 @@ impl App {
 
     /// Touches only what moves. What has just stopped gets one more frame, to end up exactly in its place.
     fn frame(&mut self) {
+        self.strip_frame();
+        self.paint_badge();
         self.scroll_loupe();
         let now = self.moving();
         let before = std::mem::replace(&mut self.moving, now);
@@ -1270,6 +1306,8 @@ impl App {
             Action::OpenLanguages => self.turn_page(Page::Languages),
             Action::OpenLight => self.turn_page(Page::Light),
             Action::OpenSchedule => self.turn_page(Page::Schedule),
+            Action::OpenTyping => self.turn_page(Page::Typing),
+            Action::WindowsLanguages => self.leave("ms-settings:regionlanguage"),
             Action::Sun(_) if self.page.slim() => self.unfold(Page::Light),
             Action::Sun(_) => self.turn_page(Page::Light),
             Action::Back => self.turn_page(self.parent()),
@@ -1420,12 +1458,16 @@ impl App {
             Action::Point(_) => self.tick(),
             Action::SmallerStep => s.change_step(false),
             Action::LargerStep => s.change_step(true),
-            Action::Keys => {
-                s.keys = !s.keys;
-                self.take_over();
-            }
-            Action::Tray => {
-                s.tray = !s.tray;
+            Action::Keys | Action::Tray | Action::SpaceKeys | Action::PairKeys | Action::CapsKey | Action::Badge => {
+                let on = match action {
+                    Action::Keys => &mut s.keys,
+                    Action::Tray => &mut s.tray,
+                    Action::SpaceKeys => &mut s.space,
+                    Action::PairKeys => &mut s.pair,
+                    Action::CapsKey => &mut s.caps,
+                    _ => &mut s.badge,
+                };
+                *on = !*on;
                 self.take_over();
             }
             Action::Autostart => {
@@ -1450,7 +1492,7 @@ impl App {
     /// Where the back button leads.
     fn parent(&self) -> Page {
         match self.page {
-            Page::Buttons | Page::Languages => Page::Settings,
+            Page::Buttons | Page::Languages | Page::Typing => Page::Settings,
             Page::Schedule => Page::Light,
             Page::Light => self.light_from,
             _ => Page::Main,
@@ -1458,6 +1500,9 @@ impl App {
     }
 
     fn turn_page(&mut self, page: Page) {
+        if page == Page::Typing {
+            self.catch_keys();
+        }
         if page == Page::Light && self.page != Page::Schedule {
             self.light_from = if self.page == Page::Settings { Page::Settings } else { Page::Main };
         }
@@ -1724,15 +1769,7 @@ impl App {
     }
 
     fn light_up(&mut self) {
-        let Pointer { hover, pressed, .. } = self.pointer;
-        if let Some(action) = hover.filter(|a| self.glow.iter().all(|g| g.0 != *a)) {
-            self.glow.push((action, Tween::at(0.0), Tween::at(0.0)));
-        }
-        for (action, light, press) in &mut self.glow {
-            let here = hover == Some(*action);
-            light.go(here as u8 as f32, if here { HOVER_MS } else { LEAVE_MS });
-            press.go((here && pressed) as u8 as f32, if pressed { HOVER_MS } else { LEAVE_MS });
-        }
+        light_up(&mut self.glow, self.pointer.hover, self.pointer.pressed);
     }
 
     /// Moves what is held with the mouse.
@@ -1949,21 +1986,61 @@ impl App {
         self.style_flyout();
         self.speak();
         self.redraw_cover();
+        self.redraw_badge();
+        self.redraw_strip();
+        self.catch_keys();
         self.look_behind_soon();
         self.stale = true;
         self.look_around_soon();
     }
 }
 
+/// What the mouse is on lights up, and what it has left goes out.
+fn light_up(glow: &mut Vec<(Action, Tween, Tween)>, hover: Option<Action>, pressed: bool) {
+    if let Some(action) = hover.filter(|a| glow.iter().all(|g| g.0 != *a)) {
+        glow.push((action, Tween::at(0.0), Tween::at(0.0)));
+    }
+    for (action, light, press) in glow {
+        let here = hover == Some(*action);
+        light.go(here as u8 as f32, if here { HOVER_MS } else { LEAVE_MS });
+        press.go((here && pressed) as u8 as f32, if pressed { HOVER_MS } else { LEAVE_MS });
+    }
+}
+
+fn lights(glow: &[(Action, Tween, Tween)]) -> Vec<ui::Glow> {
+    let now = |(action, hover, press): &(Action, Tween, Tween)| ui::Glow {
+        action: *action,
+        hover: hover.value(),
+        press: press.value(),
+    };
+    glow.iter().map(now).collect()
+}
+
+/// The window with the picture. The mouse goes through it, to the window under it.
+fn layer(parent: HWND, (w, h): (i32, i32)) -> Option<HWND> {
+    let (class, style, through) = (w!("STATIC"), WS_CHILD | WS_VISIBLE, WS_EX_LAYERED | WS_EX_TRANSPARENT);
+    unsafe { CreateWindowExW(through, class, None, style, 0, 0, w, h, Some(parent), None, None, None) }.ok()
+}
+
 unsafe extern "system" fn hub_proc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     with(|app| match msg {
         WM_NEWS => app.receive(),
-        WM_KEYS => app.toggle(Page::Main),
+        WM_KEYS => {
+            if let Some(press) = Press::unpack(wparam.0) {
+                app.pressed(press, VIRTUAL_KEY(lparam.0 as u16));
+            }
+        }
         WM_OPEN => app.show(Page::Main),
         WM_LAYOUT => app.layout_changed(),
-        WM_BEHIND => app.look_behind_soon(),
+        WM_BEHIND => {
+            app.look_behind_soon();
+            if wparam.0 == 1 && app.strip.loose() {
+                app.close_strip();
+            }
+        }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             app.close();
+            app.close_strip();
             app.look_around_soon();
             app.screens_changed();
         }
@@ -1980,6 +2057,7 @@ unsafe extern "system" fn hub_proc(window: HWND, msg: u32, wparam: WPARAM, lpara
             TIMER_LOUPE => app.look_closer(),
             TIMER_REPEAT => app.press_again(),
             TIMER_UPDATE => app.try_restart(),
+            TIMER_STRIP => app.strip_timer(),
             _ => {}
         },
         WM_DEVICECHANGE => {

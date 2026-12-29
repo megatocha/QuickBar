@@ -17,6 +17,7 @@ pub mod hand;
 pub mod icons;
 pub mod keys;
 pub mod lang;
+pub mod layouts;
 pub mod media;
 pub mod monitors;
 pub mod network;
