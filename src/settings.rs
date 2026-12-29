@@ -147,8 +147,6 @@ struct Memory {
 
 pub struct Store {
     pub settings: Settings,
-    /// The languages of the keyboard that were used the last, so that a restart is not noticed.
-    pub layouts: Vec<isize>,
     monitors: Vec<Memory>,
     path: PathBuf,
 }
@@ -159,8 +157,8 @@ impl Store {
     }
 
     pub fn at(path: PathBuf) -> Self {
-        let (settings, layouts, monitors) = parse(&std::fs::read_to_string(&path).unwrap_or_default());
-        Self { settings, layouts, monitors, path }
+        let (settings, monitors) = parse(&std::fs::read_to_string(&path).unwrap_or_default());
+        Self { settings, monitors, path }
     }
 
     pub fn level(&self, id: &str) -> Option<u32> {
@@ -206,8 +204,6 @@ impl Store {
         line("together", yes(s.together));
         line("scheduled", yes(s.scheduled));
         line("curve", &s.curve.to_string());
-        let layouts: Vec<_> = self.layouts.iter().map(|handle| format!("{:08x}", *handle as u32)).collect();
-        line("last_layouts", &layouts.join(","));
         for m in &self.monitors {
             write!(out, "\n[{}]\nname={}\nlevel={}\n", m.id, m.name, m.level).unwrap();
         }
@@ -215,9 +211,8 @@ impl Store {
     }
 }
 
-fn parse(text: &str) -> (Settings, Vec<isize>, Vec<Memory>) {
+fn parse(text: &str) -> (Settings, Vec<Memory>) {
     let mut s = Settings::default();
-    let mut layouts = Vec::new();
     let mut monitors: Vec<Memory> = Vec::new();
     let mut section = "";
     for line in text.lines().map(str::trim) {
@@ -265,11 +260,6 @@ fn parse(text: &str) -> (Settings, Vec<isize>, Vec<Memory>) {
             "alt_shift" => s.pair = yes(s.pair),
             "caps_lock" => s.caps = yes(s.caps),
             "language_icon" => s.badge = yes(s.badge),
-            // Windows keeps only 32 bits of such a handle, with the sign.
-            "last_layouts" => {
-                let handle = |part| u32::from_str_radix(part, 16).ok().map(|n| n as i32 as isize);
-                layouts = value.split(',').filter_map(handle).collect();
-            }
             "update" => s.update = yes(s.update),
             "brightness" => s.light = yes(s.light),
             "sun" => s.sun = yes(s.sun),
@@ -281,7 +271,7 @@ fn parse(text: &str) -> (Settings, Vec<isize>, Vec<Memory>) {
     }
     // A monitor without its level tells nothing.
     monitors.retain(|m| !m.id.is_empty() && (m.level > 0 || !m.name.is_empty()));
-    (s, layouts, monitors)
+    (s, monitors)
 }
 
 #[cfg(test)]
@@ -317,21 +307,18 @@ mod tests {
         };
         store.remember("ABC1234#5&1&0&UID1", "Монитор = 1", 40);
         store.remember("ABC1234#5&1&0&UID1", "Монитор = 1", 0);
-        store.layouts = vec![0x0419_0419, 0xF0A8_0422_u32 as i32 as isize];
         assert!(store.save());
         let again = Store::at(path.clone());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
         assert_eq!(again.settings, store.settings);
         assert_eq!(again.monitors, store.monitors);
-        assert_eq!(again.layouts, store.layouts);
         assert_eq!(again.level("ABC1234#5&1&0&UID1"), Some(0));
     }
 
     #[test]
     fn garbage_falls_back_to_defaults() {
-        let text = "junk\n[settings]\nstep=7\nplayer=?\nlanguage=xx\nbuttons=night,?,night\nsun=?\ncurve=,,\nlast_layouts=?,4090409\n";
-        let (s, layouts, monitors) = parse(&format!("{text}[]\n[A]\nlevel=900\n"));
-        assert_eq!(layouts, [0x0409_0409]);
+        let text = "junk\n[settings]\nstep=7\nplayer=?\nlanguage=xx\nbuttons=night,?,night\nsun=?\ncurve=,,\n";
+        let (s, monitors) = parse(&format!("{text}[]\n[A]\nlevel=900\n"));
         assert_eq!(monitors, [Memory { id: "A".into(), name: "".into(), level: 100 }]);
         assert_eq!(s, Settings { buttons: vec![Kind::Night], ..Settings::default() });
     }

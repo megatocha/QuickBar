@@ -156,7 +156,6 @@ impl App {
     /// Writes down the levels for the next start.
     pub(super) fn remember(&mut self) {
         self.note_levels();
-        self.store.layouts = self.strip.choice.recent().to_vec();
         self.store.save();
     }
 

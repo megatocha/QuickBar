@@ -4,6 +4,8 @@
 use super::*;
 use crate::keys::{Pair, Press, Wanted};
 use crate::layouts::{self, Choice, Layouts};
+use barkit::gfx::Color;
+use barkit::shell::Edge;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
@@ -13,13 +15,14 @@ pub(super) const STRIP_CLASS: PCWSTR = w!("QuickBar.Strip");
 const SHOW_MS: f32 = 160.0;
 const HIDE_MS: f32 = 140.0;
 const MARK_MS: f32 = 160.0;
+const GROW_MS: f32 = 200.0;
 /// How long the new language is seen once it is chosen.
 const SEEN_MS: u32 = 650;
 /// While a key holds the strip, it looks this often whether the key is still down: Windows doesn't tell when
-/// the lock screen has taken it.
-const HOLDER_MS: u32 = 250;
+/// the lock screen has taken it. If there was no press for so long, the strip grows: somebody is choosing.
+const HOLDER_MS: u32 = 350;
 /// Caps Lock is taken from everybody, and nobody knows whether it is down. After so many looks it is not.
-const PATIENCE: u32 = 40;
+const PATIENCE: u32 = 30;
 /// Right after a change the window with the focus may still tell the old language.
 const TRUST: Duration = Duration::from_millis(300);
 
@@ -43,15 +46,13 @@ pub(super) struct Strip {
     pub choice: Choice,
     pub pair: Option<Pair>,
     stage: Stage,
-    /// The numbers are for the keys: opened with the mouse, it has none until it closes.
-    numbers: bool,
     at: usize,
     changed: Option<Instant>,
     home: Option<(Taskbar, i32)>,
-    layer: Option<HWND>,
     canvas: Option<Canvas>,
     open: Tween,
     mark: Tween,
+    grown: Tween,
     pointer: Pointer,
     glow: Vec<(Action, Tween, Tween)>,
     hits: Vec<Hit>,
@@ -61,23 +62,22 @@ pub(super) struct Strip {
 }
 
 impl Strip {
-    pub fn new(window: HWND, recent: Vec<isize>, notify: impl Fn() + Send + 'static) -> Self {
+    pub fn new(window: HWND, notify: impl Fn() + Send + 'static) -> Self {
         let source = Layouts::new(notify);
         source.look();
         Self {
             window,
             source,
-            choice: Choice::new(recent),
+            choice: Choice::default(),
             pair: Pair::current(),
             stage: Stage::Closed,
-            numbers: true,
             at: 0,
             changed: None,
             home: None,
-            layer: None,
             canvas: None,
             open: Tween::at(0.0),
             mark: Tween::at(0.0),
+            grown: Tween::at(0.0),
             pointer: Pointer::default(),
             glow: Vec::new(),
             hits: Vec::new(),
@@ -97,7 +97,7 @@ impl Strip {
 
     fn moving(&self) -> bool {
         let glow = self.glow.iter().any(|(_, hover, press)| hover.running() || press.running());
-        self.open.running() || self.mark.running() || glow
+        [self.open, self.mark, self.grown].iter().any(Tween::running) || glow
     }
 
     pub fn animating(&self) -> bool {
@@ -116,13 +116,13 @@ impl Strip {
         let room = self
             .home
             .map_or(ui::WIDTH, |(bar, _)| (bar.monitor.right - bar.monitor.left) as f32 / bar.scale - 2.0 * MARGIN);
-        ui::Strip { layouts: &self.choice.list, mark: self.mark.value(), numbers: self.numbers, room }
-    }
-
-    fn drop_layer(&mut self) {
-        if let Some(layer) = self.layer.take() {
-            let _ = unsafe { DestroyWindow(layer) };
-        }
+        let hug = self.home.map_or((0.5, 1.0), |(bar, _)| match bar.edge {
+            Edge::Bottom => (0.5, 1.0),
+            Edge::Top => (0.5, 0.0),
+            Edge::Left => (0.0, 0.5),
+            Edge::Right => (1.0, 0.5),
+        });
+        ui::Strip { layouts: &self.choice.list, mark: self.mark.value(), grown: self.grown.value(), room, hug }
     }
 }
 
@@ -172,6 +172,9 @@ impl App {
             Press::Next | Press::Back if walking => {
                 let to = self.strip.choice.beside(self.strip.at, press == Press::Back);
                 self.mark(to);
+                // Quick presses one after another keep it small.
+                self.strip.stage = Stage::Held { holder, looks: 0 };
+                self.set_timer(TIMER_STRIP, HOLDER_MS);
             }
             Press::Next | Press::Back => self.hold_strip(holder, press == Press::Back),
             Press::Pick(n) if walking && n as usize <= self.strip.choice.list.len() => self.mark(n as usize - 1),
@@ -181,7 +184,7 @@ impl App {
         }
     }
 
-    /// The first press: the mark goes from the language that is on to the one before it.
+    /// The first press: the mark goes from the language that is on to the next one, like in Windows.
     fn hold_strip(&mut self, holder: VIRTUAL_KEY, back: bool) {
         self.strip.source.look();
         if self.strip.choice.list.len() < 2 {
@@ -189,13 +192,13 @@ impl App {
         }
         let now = self.strip.now();
         self.strip.choice.used(now);
-        let to = if back { self.strip.choice.beside(now, true) } else { self.strip.choice.last(now) };
-        (self.strip.stage, self.strip.numbers) = (Stage::Held { holder, looks: 0 }, true);
+        let to = self.strip.choice.beside(now, back);
+        self.strip.stage = Stage::Held { holder, looks: 0 };
         let home = bar_in_front().map(|bar| {
             let length = if bar.vertical() { bar.rect.bottom - bar.rect.top } else { bar.rect.right - bar.rect.left };
             (bar, length / 2)
         });
-        self.show_strip(home, now);
+        self.show_strip(home, now, false);
         self.mark(to);
         self.set_timer(TIMER_STRIP, HOLDER_MS);
     }
@@ -207,10 +210,11 @@ impl App {
         self.strip.source.look();
         let now = self.strip.now();
         self.strip.choice.used(now);
-        (self.strip.stage, self.strip.numbers) = (Stage::Loose, false);
-        self.show_strip(self.badge_place(), now);
+        self.strip.stage = Stage::Loose;
         // Of two there is nothing to choose from.
-        if self.strip.choice.list.len() == 2 {
+        let two = self.strip.choice.list.len() == 2;
+        self.show_strip(self.badge_place(), now, !two);
+        if two {
             self.choose_layout(1 - now.min(1));
         }
         keys::loose(self.strip.loose());
@@ -253,6 +257,7 @@ impl App {
                 if gone {
                     return self.close_strip();
                 }
+                self.strip.grown.go(1.0, GROW_MS);
                 self.strip.stage = Stage::Held { holder, looks: looks + 1 };
                 self.set_timer(TIMER_STRIP, HOLDER_MS);
             }
@@ -278,7 +283,7 @@ impl App {
 
     // ------------------------------------------------------------ the window
 
-    fn show_strip(&mut self, home: Option<(Taskbar, i32)>, now: usize) {
+    fn show_strip(&mut self, home: Option<(Taskbar, i32)>, now: usize, large: bool) {
         self.stop_timer(TIMER_STRIP);
         let Some((bar, center)) = home else { return };
         let strip = &mut self.strip;
@@ -287,6 +292,9 @@ impl App {
         if !(strip.shown() && same) {
             strip.home = Some((bar, center));
             (strip.open, strip.mark) = (Tween::at(0.0), Tween::at(now as f32));
+            strip.grown = Tween::at(large as u8 as f32);
+        } else if large {
+            strip.grown.go(1.0, GROW_MS);
         }
         (strip.pointer, strip.at) = (Pointer::default(), now);
         strip.glow.clear();
@@ -296,8 +304,6 @@ impl App {
         let (w, h) = (size(w), size(h));
         if strip.canvas.as_ref().is_none_or(|c| (c.width, c.height, c.scale) != (w, h, bar.scale)) {
             strip.canvas = Canvas::new(&self.gfx, w, h, bar.scale).ok();
-            strip.drop_layer();
-            strip.layer = layer(strip.window, (w, h));
         }
         strip.open.go(1.0, SHOW_MS);
         self.paint_strip();
@@ -308,15 +314,22 @@ impl App {
     fn place_strip(&self) {
         let (Some((bar, center)), Some(canvas)) = (self.strip.home, &self.strip.canvas) else { return };
         let (w, h) = (canvas.width, canvas.height);
-        let margin = (MARGIN * bar.scale) as i32;
-        let (x, y) = bar.place((w, h), center, margin, 1.0 - self.strip.open.value());
+        // The air around the panel is a part of the window. It goes only as far as it is seen.
+        let margin = ((MARGIN - ui::AIR) * bar.scale) as i32;
+        let (panel, air) = (self.strip.page().panel(), ui::AIR * bar.scale);
+        let share = if bar.vertical() {
+            (panel.w * bar.scale + air) / w as f32
+        } else {
+            (panel.h * bar.scale + air) / h as f32
+        };
+        let (x, y) = bar.place((w, h), center, margin, share * (1.0 - self.strip.open.value()));
         let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
         let _ = unsafe { SetWindowPos(self.strip.window, Some(bar.window), x, y, w, h, flags) };
     }
 
     fn paint_strip(&mut self) {
         let Some(mut canvas) = self.strip.canvas.take() else { return };
-        let theme = self.sheet_theme();
+        let theme = self.theme.solid();
         let glow = lights(&self.strip.glow);
         let sheet = ui::Sheet {
             theme: &theme,
@@ -327,10 +340,8 @@ impl App {
             scroll: 0.0,
         };
         let mut hits = Vec::new();
-        canvas.paint(theme.sheet, |c| hits = ui::strip(c, sheet, &self.strip.page()));
-        if let Some(layer) = self.strip.layer {
-            let _ = canvas.present_layered(layer);
-        }
+        canvas.paint(Color(0.0, 0.0, 0.0, 0.0), |c| hits = ui::strip(c, sheet, &self.strip.page()));
+        let _ = canvas.present_layered(self.strip.window);
         self.strip.hits = hits;
         self.strip.canvas = Some(canvas);
     }
@@ -348,7 +359,6 @@ impl App {
         let stale = std::mem::take(&mut self.strip.stale);
         if self.strip.open.target() == 0.0 && !self.strip.open.running() {
             let _ = unsafe { ShowWindow(self.strip.window, SW_HIDE) };
-            self.strip.drop_layer();
             (self.strip.canvas, self.strip.home, self.strip.moved) = (None, None, false);
             if self.canvas.is_none() {
                 self.gfx.forget();
@@ -385,11 +395,6 @@ pub(super) unsafe extern "system" fn strip_proc(window: HWND, msg: u32, wparam: 
     match msg {
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_ERASEBKGND => return LRESULT(1),
-        // The same frame that nobody sees as around the main window, see `flyout_proc`.
-        WM_NCCALCSIZE => return LRESULT(0),
-        WM_NCHITTEST => return LRESULT(HTCLIENT as isize),
-        WM_NCPAINT => return LRESULT(0),
-        WM_NCACTIVATE => return unsafe { DefWindowProcW(window, msg, WPARAM(1), LPARAM(-1)) },
         WM_MOUSEMOVE => {
             with(|app| {
                 track_leave(window);

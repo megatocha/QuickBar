@@ -14,9 +14,6 @@ use windows::Win32::UI::TextServices::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PWSTR, Result, w};
 
-/// How many of the last languages are remembered.
-const RECENT: usize = 8;
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Layout {
     /// What Windows calls it.
@@ -67,44 +64,26 @@ impl Layouts {
 
 // ---------------------------------------------------------------- which one is next
 
-/// The list and what has been used the last.
+/// The list and what was chosen from it.
 #[derive(Clone, Debug, Default)]
 pub struct Choice {
     pub list: Vec<Layout>,
-    /// The latest one first.
-    recent: Vec<isize>,
+    latest: isize,
 }
 
 impl Choice {
-    pub fn new(recent: Vec<isize>) -> Self {
-        Self { list: Vec::new(), recent }
-    }
-
-    pub fn recent(&self) -> &[isize] {
-        &self.recent
-    }
-
     pub fn place(&self, handle: isize) -> Option<usize> {
         self.list.iter().position(|l| l.handle == handle)
     }
 
     /// The place of the latest one.
     pub fn latest(&self) -> usize {
-        self.recent.iter().find_map(|h| self.place(*h)).unwrap_or(0)
+        self.place(self.latest).unwrap_or(0)
     }
 
     /// This one is in use now.
     pub fn used(&mut self, i: usize) {
-        let Some(handle) = self.list.get(i).map(|l| l.handle) else { return };
-        self.recent.retain(|h| *h != handle);
-        self.recent.insert(0, handle);
-        self.recent.truncate(RECENT);
-    }
-
-    /// The one before this one: most of the time a person goes back and forth between two.
-    pub fn last(&self, now: usize) -> usize {
-        let others = self.recent.iter().filter_map(|h| self.place(*h));
-        others.into_iter().find(|i| *i != now).unwrap_or_else(|| self.beside(now, false))
+        self.latest = self.list.get(i).map_or(self.latest, |l| l.handle);
     }
 
     /// The neighbor in the list, which has no ends.
@@ -279,30 +258,28 @@ fn capital(name: &str) -> String {
 mod tests {
     use super::*;
 
-    fn choice(recent: &[isize]) -> Choice {
+    fn choice() -> Choice {
         let list = (1..=4).map(|handle| Layout { handle, ..Layout::default() }).collect();
-        Choice { list, recent: recent.to_vec() }
+        Choice { list, latest: 0 }
     }
 
     #[test]
-    fn a_short_press_goes_back_and_forth() {
-        let mut c = choice(&[]);
-        // Nothing is known yet: the next one in the list.
-        c.used(0);
-        assert_eq!(c.last(0), 1);
-        c.used(3);
-        assert_eq!(c.last(3), 0);
-        c.used(0);
-        assert_eq!((c.last(0), c.recent()), (3, &[1, 4][..]));
-        // A language that was removed from Windows is not offered.
-        assert_eq!(choice(&[9, 2, 3]).last(1), 2);
-        assert_eq!(choice(&[9, 2, 3]).latest(), 1);
-        assert_eq!(choice(&[]).latest(), 0);
+    fn the_latest_one_is_found_again() {
+        let mut c = choice();
+        assert_eq!(c.latest(), 0);
+        c.used(2);
+        assert_eq!(c.latest(), 2);
+        // There is no such place, and nothing changes.
+        c.used(9);
+        assert_eq!(c.latest(), 2);
+        // The language was removed from Windows.
+        c.list.remove(2);
+        assert_eq!(c.latest(), 0);
     }
 
     #[test]
     fn the_list_has_no_ends() {
-        let c = choice(&[]);
+        let c = choice();
         assert_eq!((c.beside(3, false), c.beside(0, true), c.beside(1, false)), (0, 3, 2));
         assert_eq!(Choice::default().beside(0, true), 0);
     }

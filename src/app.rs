@@ -364,8 +364,8 @@ pub fn run(store: Store, updates: Option<Fetch>) -> Result<Exit> {
         // Without a frame Windows paints dull gray instead of blurring. WM_NCCALCSIZE removes the frame itself.
         let flyout = window(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, FLYOUT_CLASS, WS_POPUP | WS_THICKFRAME)?;
 
-        let silent = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
-        let strip = window(silent, strip::STRIP_CLASS, WS_POPUP | WS_THICKFRAME)?;
+        let silent = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED;
+        let strip = window(silent, strip::STRIP_CLASS, WS_POPUP)?;
 
         let target = hub.0 as isize;
         let news = move || {
@@ -377,7 +377,7 @@ pub fn run(store: Store, updates: Option<Fetch>) -> Result<Exit> {
         let auto = store.settings.update;
         let updater = updates.and_then(|fetch| Updater::start(PROGRAM, fetch, auto, news));
         let still = Tween::at(0.0);
-        let strip = Strip::new(strip, store.layouts.clone(), news);
+        let strip = Strip::new(strip, news);
         let mut app = App {
             gfx: Gfx::new(store.settings.lang().tag)?,
             theme: Theme::current(),
@@ -750,22 +750,15 @@ impl App {
     // ------------------------------------------------------------ flyout
 
     fn style_flyout(&mut self) {
-        self.backdrop = self.style(self.flyout);
-        self.style(self.strip.window);
-    }
-
-    /// Tells whether what is behind the window is blurred.
-    fn style(&self, window: HWND) -> bool {
         let set = |attribute, value: i32| unsafe {
-            DwmSetWindowAttribute(window, attribute, &raw const value as _, 4).is_ok()
+            DwmSetWindowAttribute(self.flyout, attribute, &raw const value as _, 4).is_ok()
         };
         set(DWMWA_USE_IMMERSIVE_DARK_MODE, self.theme.dark as i32);
         set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
         // The first version of Windows 11 (21H2) doesn't know this attribute.
-        let backdrop = set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW.0) && Theme::transparency();
+        self.backdrop = set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW.0) && Theme::transparency();
         let all = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
-        let _ = unsafe { DwmExtendFrameIntoClientArea(window, &all) };
-        backdrop
+        let _ = unsafe { DwmExtendFrameIntoClientArea(self.flyout, &all) };
     }
 
     /// The whole window is open and stays.

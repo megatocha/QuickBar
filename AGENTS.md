@@ -57,7 +57,7 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 - **The only requests to the network are updates**, in `update` of barkit, and with updates turned off there are none. Both READMEs promise that.
 - **An update must not be noticed.** The program restarts by itself only when nothing that lives in its memory is lost, see `try_restart`.
 - **The hook does nothing but look at the key.** While it thinks, the whole system waits.
-- **The strip with the languages never takes the focus.** The language changes in the window that has it, and Windows hands it on to the rest. A click inside the taskbar does take it, so the badge gives it back at once. A short press goes to the last language, and the tiles never change places.
+- **The strip with the languages never takes the focus.** The language changes in the window that has it, and Windows hands it on to the rest. A click inside the taskbar does take it, so the badge gives it back at once. A press goes to the next language of the list, like in Windows: the owner is used to it. The languages never change places. A quick press shows the small strip, and it grows only while the keys are held.
 - **Nothing opens over a full screen.** A test that opens the window or presses keys first checks that no game or film is in front.
 - **Texts live only in `src/lang`.** A new line goes into every language file, and `every_language_fits` checks that they fit. The tone is formal and neutral.
 - **Keep logic apart from Windows.** What can be tested without a window goes to a source, `settings.rs` or `ui.rs`, with a test next to it.

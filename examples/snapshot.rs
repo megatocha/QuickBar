@@ -256,13 +256,12 @@ fn veil(gfx: &Gfx, theme: &Theme, blur: u32, (hover, sun, silence): (f32, f32, f
 }
 
 /// The languages of the keyboard, with the mark at `mark`.
-fn strip(gfx: &Gfx, theme: &Theme, blur: u32, all: &[Layout], look: (f32, bool, Pointer)) -> Canvas {
-    let (mark, numbers, pointer) = look;
-    let strip = Strip { layouts: all, mark, numbers, room: 900.0 };
-    let (sheet, (w, h)) = (theme.sheet, strip.size());
-    let back = Color::hex(blur, 1.0).mix(Color(sheet.0, sheet.1, sheet.2, 1.0), sheet.3);
+fn strip(gfx: &Gfx, theme: &Theme, back: Color, all: &[Layout], look: (f32, f32, Pointer)) -> Canvas {
+    let (mark, grown, pointer) = look;
+    let strip = Strip { layouts: all, mark, grown, room: 900.0, hug: (0.5, 1.0) };
+    let (theme, (w, h)) = (theme.solid(), strip.size());
     let mut c = Canvas::new(gfx, (w * SCALE) as i32, (h * SCALE) as i32, SCALE).unwrap();
-    let sheet = Sheet { theme, lang: Lang::ENGLISH, pointer, glow: &[], height: h, scroll: 0.0 };
+    let sheet = Sheet { theme: &theme, lang: Lang::ENGLISH, pointer, glow: &[], height: h, scroll: 0.0 };
     c.paint(back, |c| drop(ui::strip(c, sheet, &strip)));
     c
 }
@@ -496,12 +495,15 @@ fn main() -> windows::core::Result<()> {
         let twins = [("ENG", "United States-International"), ("ENG", "United Kingdom"), ("日本語", "日本語")];
         let over = Pointer { hover: Some(Action::Layout(1)), ..none };
         for (name, all_of_them, look) in [
-            ("strip", &FOUR[..], (3.0, true, none)),
-            ("strip-half", &FOUR, (0.4, true, none)),
-            ("strip-mouse", &FOUR, (3.0, false, over)),
-            ("strip-twins", &twins, (0.0, true, none)),
+            ("strip-small", &FOUR[..], (3.0, 0.0, none)),
+            ("strip-small-half", &FOUR, (0.4, 0.0, none)),
+            ("strip-growing", &FOUR, (1.0, 0.8, none)),
+            ("strip", &FOUR, (3.0, 1.0, none)),
+            ("strip-half", &FOUR, (0.4, 1.0, none)),
+            ("strip-mouse", &FOUR, (3.0, 1.0, over)),
+            ("strip-twins", &twins, (0.0, 1.0, none)),
         ] {
-            all.push((name.into(), strip(&gfx, &theme, blur, &layouts(all_of_them), look)));
+            all.push((name.into(), strip(&gfx, &theme, Color::hex(blur, 1.0), &layouts(all_of_them), look)));
         }
         for (name, hover) in [("badge", 0.0), ("badge-hover", 1.0)] {
             all.push((name.into(), badge(&gfx, &theme, blur, hover)));
@@ -568,9 +570,14 @@ fn readme(dir: &str, lang: Lang) -> windows::core::Result<()> {
             in_a_row(&gfx, row)?.save(&file)?;
         }
         let languages = layouts(&FOUR);
-        let strip = strip(&gfx, &theme, blur, &languages, (1.0, true, none));
-        let file = Path::new(dir).join("images").join(lang.tag).join(format!("languages-{suffix}.png"));
-        in_a_row(&gfx, &[strip])?.save(&file)?;
+        let clear = Color(0.0, 0.0, 0.0, 0.0);
+        let [small, large] =
+            [0.0, 1.0].map(|grown| Picture::from(&strip(&gfx, &theme, clear, &languages, (1.0, grown, none))));
+        let (width, height) = (small.width + large.width, large.height);
+        let mut both = Picture { width, height, pixels: vec![[0; 4]; width * height] };
+        both.place(&small, 0, 0);
+        both.place(&large, small.width, 0);
+        both.save(&Path::new(dir).join("images").join(lang.tag).join(format!("languages-{suffix}.png")))?;
     }
     Ok(())
 }

@@ -76,14 +76,14 @@ It opens from Win+A and from the network and sound icons at the clock. The taskb
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/languages-dark.png">
-    <img src="docs/images/en/languages-light.png" width="384" alt="A strip with four languages, German is chosen">
+    <img src="docs/images/en/languages-light.png" width="728" alt="The small strip of a quick press and the large one with names, German is chosen">
   </picture>
 </p>
 
 Win+Space and Alt+Shift open a strip in place of the list of Windows. Every language always stands at the same place.
 
-- A short press goes back to the last language, like Alt+Tab between two windows.
-- Hold the keys to choose another one: press again, its number, an arrow or click it. Shift goes the other way, Esc cancels. Nothing changes until the keys are let go.
+- Every press goes to the next language, with Shift to the one before. A quick press shows only a small capsule with the letters.
+- Hold the keys, and it grows into buttons with names. Press again, its number by order, an arrow or click a language. Esc cancels. Nothing changes until the keys are let go.
 - Caps Lock can change the language too, turn it on in the settings. Capital letters are Shift+Caps Lock then.
 - A click on the letters of the language at the clock opens the same strip, the right button opens its settings.
 
