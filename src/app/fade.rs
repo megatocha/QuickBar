@@ -7,6 +7,9 @@ use crate::monitors::Talk;
 use crate::ui::Charge;
 use barkit::gfx::{Color, Image, Rect};
 
+/// How tall the edge is where the old frame begins.
+const SOFT: f32 = 14.0;
+
 pub(super) struct Fade {
     before: Vec<[u8; 4]>,
     /// How tall the window was.
@@ -22,14 +25,23 @@ impl Fade {
     }
 
     /// Lays the old frame over a new one, `down` tells how far the page has moved on the canvas since then.
-    pub fn over(&self, canvas: &mut Canvas, down: f32) {
+    /// Above the line `from` of the canvas something else is moving, and there the old frame isn't seen.
+    pub fn over(&self, canvas: &mut Canvas, down: f32, from: Option<f32>) {
         let (part, width) = (1.0 - self.done.value(), canvas.width as usize);
         if part <= 0.0 || self.before.len() != canvas.pixels().len() / 4 {
             return;
         }
         let down = (down * canvas.scale).round() as isize * width as isize;
         let mut pixels = canvas.pixels().as_chunks::<4>().0.to_vec();
-        melt(&mut pixels, &self.before, down, (part * 256.0) as i32);
+        let rows = |y: f32| (y * canvas.scale).round();
+        // The line is soft: the colors behind the names and under them change at different speeds.
+        let seen = |y: usize| from.map_or(1.0, |from| ((y as f32 - rows(from - SOFT)) / rows(SOFT)).clamp(0.0, 1.0));
+        for (y, row) in pixels.chunks_mut(width).enumerate() {
+            let part = (part * seen(y) * 256.0) as i32;
+            if part > 0 {
+                melt(row, &self.before, down - (y * width) as isize, part);
+            }
+        }
         let image = Image { width, height: canvas.height as usize, pixels };
         let whole = Rect::new(0.0, 0.0, width as f32 / canvas.scale, canvas.height as f32 / canvas.scale);
         canvas.drop = 0.0;

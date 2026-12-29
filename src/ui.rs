@@ -962,7 +962,9 @@ pub fn main_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
     p.icon_button(glyph::SETTINGS, (RIGHT - 7.0, footer), Action::OpenSettings, p.t.text);
     // From the bottom up: the slider stays under the mouse while the window grows.
     let mut y = p.height - FOOTER - PAD;
+    let spare = p.height - main_height(s).min(MOST).min(s.room);
     for (block, height) in blocks(s).into_iter().rev() {
+        let height = if block == Block::Player { on_the_way(s.change, height, spare, player_height) } else { height };
         y -= height;
         match block {
             Block::Player => player(&mut p, s, y, height),
@@ -1091,6 +1093,25 @@ fn player_height(track: &Track) -> f32 {
     SONG_TOP + if track.length.is_some() { TIMELINE } else { 0.0 } + CONTROLS
 }
 
+/// How tall the card is while one track gives its place to another. The window is still `spare` away from its new
+/// height, and the card takes that: so nothing under it moves.
+fn on_the_way(change: Option<Change>, to: f32, spare: f32, size: impl Fn(&Track) -> f32) -> f32 {
+    let from = change.and_then(|c| c.before).map_or(to, size);
+    (to + spare).clamp(from.min(to), from.max(to))
+}
+
+/// Where the names of a track end, if they are changing in a window of this height. Above that line the card melts
+/// by itself, see `stage`, below it the window has to do it.
+pub fn names_end(s: &State, height: f32, main: bool) -> Option<f32> {
+    s.change.and_then(|c| c.before)?;
+    let track = s.track?;
+    if main {
+        return s.settings.player.then_some(PAD + SONG_TOP);
+    }
+    let time = if track.length.is_some() { TIMELINE - 2.0 } else { 0.0 };
+    Some(HEADER + stage_on_page(s, track, height) - 4.0 - CONTROLS - time)
+}
+
 /// The colors on a cover: white on its dark shade, whatever the theme is. Without a cover it is a card like others.
 fn tones(t: &Theme, track: &Track) -> Theme {
     match &track.cover {
@@ -1156,8 +1177,11 @@ fn stage(p: &mut Page, s: &State, r: Rect, song: impl Fn(&mut Page, &Track), res
     match before {
         Some(before) => {
             let way = if same { 0.0 } else { SONG };
-            part(p, before, &tones(&t, before), 1.0 - done, -way * done);
-            part(p, track, &after, done, way * (1.0 - done));
+            // Two names over each other can't be read, so the new one waits until the old one has gone.
+            let (old, new) =
+                if same { (1.0 - done, done) } else { ((1.0 - 2.0 * done).max(0.0), (2.0 * done - 1.0).max(0.0)) };
+            part(p, before, &tones(&t, before), old, -way * done);
+            part(p, track, &after, new, way * (1.0 - done));
         }
         None => part(p, track, &after, 1.0, 0.0),
     }
@@ -1171,6 +1195,7 @@ fn player(p: &mut Page, s: &State, y: f32, height: f32) {
     let Some(track) = s.track else { return };
     // The others stand in the corner, the rest of them are on the page.
     let corner = track.others.len().min(3) as f32 * 30.0;
+    let corner_at = |i: usize| (r.x + r.w - 26.0 - 30.0 * i as f32, r.y + 25.0);
     p.hits.push(Hit { rect: Rect { h: SONG_TOP - 4.0, ..r }, action: Action::OpenPlayer });
     let song = |p: &mut Page, track: &Track| {
         let place = Rect::new(p.c.snap(r.x + 14.0), p.c.snap(r.y + 14.0), COVER, COVER);
@@ -1196,6 +1221,9 @@ fn player(p: &mut Page, s: &State, y: f32, height: f32) {
         if album {
             p.line(&track.album, CAPTION, (x, top + lines[2]), room, p.t.muted);
         }
+        for (i, other) in track.others.iter().take(3).enumerate() {
+            mark(p, &other.program, s, corner_at(i));
+        }
     };
     stage(p, s, r, song, |p, track| {
         let (hover, press) = p.lit(Action::OpenPlayer);
@@ -1204,15 +1232,14 @@ fn player(p: &mut Page, s: &State, y: f32, height: f32) {
             p.c.fill(place, 16.0, p.t.hover.mix(p.t.pressed, press).fade(hover * 0.7));
         }
         p.focus(Rect::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, COVER + 12.0), 14.0, Action::OpenPlayer);
-        for (i, other) in track.others.iter().take(3).enumerate() {
-            let at = (r.x + r.w - 26.0 - 30.0 * i as f32, r.y + 25.0);
+        for i in 0..track.others.len().min(3) {
+            let at = corner_at(i);
             p.button(Rect::new(at.0 - 14.0, at.1 - 14.0, 28.0, 28.0), 14.0, Action::Choose(i));
-            mark(p, &other.program, s, at);
         }
-        let mut y = r.y + SONG_TOP;
+        // From the bottom up, there it stands still while the card grows.
+        let y = r.y + r.h - CONTROLS;
         if let Some(length) = track.length {
-            timeline(p, s, track, length, y + 8.0);
-            y += TIMELINE;
+            timeline(p, s, track, length, y - TIMELINE + 8.0);
         }
         controls(p, s, track, y + PLAY / 2.0 - 2.0, false);
     });
@@ -1250,6 +1277,13 @@ fn mark(p: &mut Page, program: &Program, s: &State, (x, y): (f32, f32)) {
 
 /// The position: how much is over, the line and the whole length.
 fn timeline(p: &mut Page, s: &State, track: &Track, length: f64, y: f32) {
+    let seen = p.c.opacity;
+    if let Some(Change { before: Some(before), done, .. }) = s.change
+        && before.length.is_none()
+    {
+        // The card makes room for the line first.
+        p.c.opacity *= (2.0 * done - 1.0).max(0.0);
+    }
     let t = p.t;
     let whole = minutes(length);
     // The line must not tremble while the seconds run, so there is always room for the widest digits.
@@ -1274,6 +1308,7 @@ fn timeline(p: &mut Page, s: &State, track: &Track, length: f64, y: f32) {
         p.hits.push(Hit { rect, action: Action::Seek });
         p.focus(line, thick / 2.0, Action::Seek);
     }
+    p.c.opacity = seen;
 }
 
 /// What stands at the ends of the row in the window, where there is room only for one button on each side.
@@ -1370,6 +1405,10 @@ fn player_content(s: &State) -> f32 {
     stage_height(track) + volume + others + PAD
 }
 
+fn stage_on_page(s: &State, track: &Track, height: f32) -> f32 {
+    on_the_way(s.change, stage_height(track), height - player_page_height(s).min(TALLEST).min(s.room), stage_height)
+}
+
 pub fn player_page_height(s: &State) -> f32 {
     HEADER + player_content(s) + FOOTER
 }
@@ -1383,8 +1422,11 @@ pub fn player_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
         return p.hits;
     };
     let app = mixer(s.sound, &track.program);
-    p.scrolled(p.height - FOOTER, player_content(s), |p, top| {
-        let mut y = top + stage_height(track);
+    let stage = stage_on_page(s, track, p.height);
+    // No bar beside a page that has room and only waits for the window to grow.
+    let whole = if player_page_height(s) <= TALLEST.min(s.room) { 0.0 } else { player_content(s) };
+    p.scrolled(p.height - FOOTER, whole, |p, top| {
+        let mut y = top + stage;
         large(p, s, Rect::new(PAD, top, INNER, y - top));
         if let Some(i) = app {
             program(p, s, i, &s.sound.apps[i], y + GAP);
@@ -1981,6 +2023,23 @@ pub fn languages_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
 mod tests {
     use super::*;
     use crate::media::Repeat;
+
+    #[test]
+    fn a_card_grows_with_the_window() {
+        let short = Track { artist: "Artist".into(), length: Some(9.0), ..Track::default() };
+        let tall = Track { album: "Album".into(), ..short.clone() };
+        let (from, to) = (stage_height(&short), stage_height(&tall));
+        assert_eq!(to - from, DETAILS);
+        let at = |before, spare| {
+            let change = Some(Change { before, done: 0.5, same: false });
+            on_the_way(change, to, spare, stage_height)
+        };
+        // The window has just begun, is halfway and has come.
+        assert_eq!([-DETAILS, -8.0, 0.0].map(|spare| at(Some(&short), spare)), [from, to - 8.0, to]);
+        // Another row in the list below is not the business of the card.
+        assert_eq!(at(Some(&short), -DEVICE - DETAILS), from);
+        assert_eq!(at(None, -DETAILS), to);
+    }
 
     #[test]
     fn slider_ends_are_ends() {

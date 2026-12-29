@@ -1030,12 +1030,18 @@ impl App {
         if let Some(fade) = &self.fade {
             // The main page stands on the bottom edge of the window, the rest hang from the top one.
             let grown = height - fade.height;
-            let down = match (self.hangs(), self.page == Page::Main) {
+            let main = self.page == Page::Main;
+            let names =
+                if main || self.page == Page::Player { ui::names_end(&self.state(), height, main) } else { None };
+            // While a track changes, everything under its names stands on the bottom edge too.
+            let down = match (self.hangs(), main || names.is_some()) {
                 (true, true) => grown,
                 (false, false) => -grown,
                 _ => 0.0,
             };
-            fade.over(&mut canvas, down);
+            let top = if self.hangs() { 0.0 } else { canvas.height as f32 / canvas.scale - height };
+            let top = if main { top } else { top - self.scroll.value() };
+            fade.over(&mut canvas, down, names.map(|y| y + top));
         }
         if let Some(layer) = self.layer {
             let _ = canvas.present_layered(layer);

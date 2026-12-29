@@ -358,6 +358,15 @@ fn main() -> windows::core::Result<()> {
             let height = ui::player_page_height(&s);
             all.push((name.into(), draw(height, pointer, &|c, sheet| ui::player_page(c, sheet, &s))));
         }
+        // Another player is chosen: the window is on its way from a card with fewer lines.
+        let (s, before) = (
+            whole.state(),
+            whole.track.clone().map(|t| Track { album: "".into(), genre: "".into(), number: None, ..t }),
+        );
+        let before = before.map(|t| Track { title: "Morning News".into(), ..t });
+        let change = State { change: Some(Change { before: before.as_ref(), done: 0.8, same: false }), ..s };
+        let height = ui::player_page_height(&s) - 10.0;
+        all.push(("player-change".into(), draw(height, none, &|c, sheet| ui::player_page(c, sheet, &change))));
         let s = State { charge: Charge::Schedule, ..whole.state() };
         all.push(("glow".into(), draw(ui::PEEK, none, &|c, sheet| ui::glow_page(c, sheet, &s))));
         for (name, look) in [
