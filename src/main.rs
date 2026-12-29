@@ -16,16 +16,6 @@ fn main() {
         let text = fill(lang.needs_windows_11_text, [("windows", &format!("Windows {windows}"))]);
         return shell::say(lang.needs_windows_11, &text);
     }
-    // To choose a way to turn pages: runs next to the usual one and leaves its settings and the system alone.
-    if std::env::args().nth(1).as_deref() == Some("trial") {
-        let mut store = Store::open();
-        let folder = std::env::temp_dir().join("QuickBarTrial");
-        let s = &mut store.settings;
-        (s.keys, s.tray, s.scheduled) = (false, false, false);
-        app::TRIAL.store(true, std::sync::atomic::Ordering::Relaxed);
-        let _ = app::run(store.moved(folder.join("QuickBar.ini")));
-        return;
-    }
     let _instance = unsafe {
         let instance = CreateMutexW(None, false, w!("Local\\QuickBar"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
