@@ -8,8 +8,12 @@ const CATCH: f32 = 60.0;
 const SLIP: f32 = 30.0;
 /// How many percent the loupe shows.
 const SEEN: f32 = 24.0;
-/// The fastest the scale goes on, in percent a second, and how long it takes to gather speed.
-const FASTEST: f32 = 34.0;
+/// How fast the scale goes on, in percent a second: right behind the edge, where every percent can be caught, and
+/// `FAR` units behind it. The window stands about that far from the side of the screen.
+const SLOWEST: f32 = 4.0;
+const FASTEST: f32 = 16.0;
+const FAR: f32 = 24.0;
+/// How long it takes to gather speed.
 const GATHER_MS: f32 = 220.0;
 
 /// The mouse on the slider: along it from 0 to 100, how far behind its edge.
@@ -101,7 +105,8 @@ impl Hand {
         };
         let (last, up) = (100.0 - SEEN, self.place.across >= 100.0);
         let left = if up { last - from } else { from };
-        let wanted = (left * 7.0 + 3.0).min(FASTEST);
+        let far = (self.place.over.abs() / FAR).min(1.0);
+        let wanted = (left * 7.0 + 3.0).min(SLOWEST + (FASTEST - SLOWEST) * far);
         self.speed = (self.speed + (wanted - self.speed) * (1.0 - (-ms / GATHER_MS).exp())).min(wanted);
         let by = (self.speed * ms / 1000.0).min(left);
         let from = (if up { from + by } else { from - by }).clamp(0.0, last);
@@ -154,19 +159,33 @@ mod tests {
     fn the_scale_goes_on_to_the_very_end() {
         let mut hand = Hand::new(90.0, place(263.0), SPAN);
         hand.look_closer();
-        hand.moved(place(320.0), SPAN);
-        assert!(hand.at_edge() && hand.level < 95.0);
-        let (mut frames, mut level, mut fastest) = (0, hand.level, 0.0f32);
+        hand.moved(place(SPAN + 22.0 + FAR), SPAN);
+        assert!(hand.at_edge() && hand.level < 98.0);
+        let (mut frames, mut level) = (0, hand.level);
         while hand.at_edge() {
             hand.scroll(16.0);
             frames += 1;
             // Always onward, and never by a jump that can be seen.
-            assert!(hand.level > level && hand.level - level < 0.6, "{level} {}", hand.level);
-            fastest = fastest.max(hand.level - level);
+            assert!(hand.level > level && hand.level - level < 0.3, "{level} {}", hand.level);
             level = hand.level;
         }
         assert_eq!((hand.level, hand.window), (100.0, Some((76.0, 100.0))));
-        assert!(frames < 100 && fastest > 0.2, "{frames} {fastest}");
+        assert!(frames < 100, "{frames}");
+    }
+
+    #[test]
+    fn the_farther_the_mouse_the_faster_the_scale() {
+        let after_a_second = |behind: f32| {
+            let mut hand = Hand::new(50.0, place(146.0), SPAN);
+            hand.look_closer();
+            hand.moved(place(SPAN + 22.0 + behind), SPAN);
+            let level = hand.level;
+            (0..60).for_each(|_| hand.scroll(1000.0 / 60.0));
+            hand.level - level
+        };
+        let [near, middle, far] = [0.0, FAR / 2.0, FAR].map(after_a_second);
+        assert!((2.5..4.0).contains(&near) && near < middle && middle < far && far < FASTEST, "{near} {middle} {far}");
+        assert_eq!(after_a_second(500.0), far);
     }
 
     #[test]
