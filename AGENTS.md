@@ -30,6 +30,7 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 | `src/app/light.rs` | The schedule at work, monitors that come and go |
 | `src/ui.rs` | Lays out and draws the pages, knows nothing about windows |
 | `src/ui/light.rs` | Draws the sun over the icon, the sliders and the pages of the brightness |
+| `src/hand.rs` | A mouse that holds a slider: taking it without a jump, the scale with every percent |
 | `src/monitors.rs` | What is known about every monitor and what is wanted from it |
 | `src/screens.rs`, `src/ddc.rs`, `src/panel.rs` | A thread for every monitor, DDC/CI, built-in screens |
 | `src/schedule.rs` | The curve of the day |

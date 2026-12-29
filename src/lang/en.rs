@@ -59,6 +59,7 @@ pub static TEXT: Text = Text {
     slider_color: "Slider color",
     neutral: "Neutral",
     accent: "Accent",
+    fine: "− and + beside sliders",
     wheel_step: "Wheel step",
     keys: "Open with Win+A",
     tray: "Open from the taskbar icons",

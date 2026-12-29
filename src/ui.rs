@@ -6,7 +6,6 @@ pub use light::*;
 
 use crate::audio::{self, Form, Sound};
 use crate::bluetooth::{Bluetooth, Kind as DeviceKind, Link};
-use crate::hand::Way;
 use crate::icons;
 use crate::lang::{Lang, fill};
 use crate::media::{Cover, Program, Sizes, Track};
@@ -181,7 +180,7 @@ pub enum Action {
     Captions,
     Accent(bool),
     /// The ways to move a slider.
-    Way(Way),
+    Fine,
     /// One percent up or down.
     Finer(Knob, bool),
     SmallerStep,
@@ -300,10 +299,12 @@ pub enum Flag {
     Repeat,
     /// Only this track again and again.
     RepeatOne,
+    /// The buttons for one percent.
+    Fine,
 }
 
 impl Flag {
-    pub const COUNT: usize = Kind::ALL.len() + 19;
+    pub const COUNT: usize = Kind::ALL.len() + 20;
 
     pub fn index(self) -> usize {
         let after = |i| Kind::ALL.len() + i;
@@ -328,6 +329,7 @@ impl Flag {
             Self::Shuffle => after(16),
             Self::Repeat => after(17),
             Self::RepeatOne => after(18),
+            Self::Fine => after(19),
         }
     }
 }
@@ -954,7 +956,7 @@ fn volume(p: &mut Page, s: &State, y: f32) {
             muted: s.on(Flag::Muted),
             accent: s.on(Flag::Accent),
             held: s.held,
-            fine: s.settings.way == Way::Buttons,
+            fine: s.settings.fine,
             action: Action::Level,
             mute: Action::Mute,
         },
@@ -977,7 +979,7 @@ fn microphone(p: &mut Page, s: &State, y: f32) {
             muted,
             accent: s.on(Flag::Accent),
             held: s.held,
-            fine: s.settings.way == Way::Buttons,
+            fine: s.settings.fine,
             action: Action::MicrophoneLevel,
             mute: Action::MuteMicrophone,
         },
@@ -1556,7 +1558,7 @@ fn program(p: &mut Page, s: &State, i: usize, app: &audio::App, y: f32) {
             muted: app.volume.silent() as u8 as f32,
             accent: s.on(Flag::Accent),
             held: s.held,
-            fine: s.settings.way == Way::Buttons,
+            fine: s.settings.fine,
             action: Action::App(i),
             mute: Action::MuteApp(i),
         },
@@ -1637,7 +1639,7 @@ pub fn devices_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
 
 // ---------------------------------------------------------------- settings
 
-pub const SETTINGS_HEIGHT: f32 = HEADER + 12.0 * STEP + 8.0 + FOOTER;
+pub const SETTINGS_HEIGHT: f32 = HEADER + 11.0 * STEP + 8.0 + FOOTER;
 
 pub fn settings_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
     let (t, lang) = (sheet.theme, sheet.lang);
@@ -1659,9 +1661,10 @@ pub fn settings_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
         (2, lang.captions, Flag::Captions, Action::Captions),
         (3, lang.player, Flag::Player, Action::Player),
         (4, lang.microphone_slider, Flag::Microphone, Action::Microphone),
-        (7, lang.keys, Flag::Keys, Action::Keys),
-        (8, lang.tray, Flag::Tray, Action::Tray),
-        (9, lang.autostart, Flag::Autostart, Action::Autostart),
+        (6, lang.fine, Flag::Fine, Action::Fine),
+        (8, lang.keys, Flag::Keys, Action::Keys),
+        (9, lang.tray, Flag::Tray, Action::Tray),
+        (10, lang.autostart, Flag::Autostart, Action::Autostart),
     ] {
         name(&mut p, i, text);
         p.toggle(whole(row(i)), row(i), s.on(flag), action);
@@ -1669,32 +1672,12 @@ pub fn settings_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
     name(&mut p, 5, lang.slider_color);
     let colors = [(lang.neutral, Action::Accent(false)), (lang.accent, Action::Accent(true))];
     p.segments(row(5), colors, s.on(Flag::Accent));
-    name(&mut p, 6, lang.wheel_step);
+    name(&mut p, 7, lang.wheel_step);
     let step = s.settings.step;
     let dim = |more: bool| if more { t.text } else { t.faint };
-    p.icon_button(glyph::MINUS, (RIGHT - 82.0, row(6)), Action::SmallerStep, dim(step > STEPS[0]));
-    p.c.text(&lang.percentage(step as f32), SMALL, RIGHT - 45.0, row(6), Align::Center, t.text);
-    p.icon_button(glyph::PLUS, (RIGHT - 8.0, row(6)), Action::LargerStep, dim(step < STEPS[STEPS.len() - 1]));
-
-    // Only for the experiment, so it speaks one language.
-    name(&mut p, 10, "Ползунок (проба)");
-    let mut x = RIGHT;
-    for (way, text) in [(Way::Buttons, "Лупа −+"), (Way::Loupe, "Лупа"), (Way::Direct, "Было")] {
-        let wide = segment(p.c.gfx(), text) - 4.0;
-        let r = Rect::new(x - wide, row(10) - 13.0, wide, 26.0);
-        let on = s.settings.way == way;
-        p.c.fill(r, 13.0, if on { t.accent } else { off(t) });
-        p.button(r, 13.0, Action::Way(way));
-        let color = if on { t.on_accent } else { t.text };
-        p.c.text(text, SMALL, r.x + wide / 2.0, row(10), Align::Center, color);
-        x -= wide + 5.0;
-    }
-    let about = match s.settings.way {
-        Way::Direct => "Ползунок всегда ровно под курсором",
-        Way::Loupe => "Зажмите и замрите: шкала по 1%. Колесо по 1%",
-        Way::Buttons => "То же и кнопки рядом с ползунком",
-    };
-    p.c.text(about, CAPTION, MARGIN, row(11) - 6.0, Align::Left, t.muted);
+    p.icon_button(glyph::MINUS, (RIGHT - 82.0, row(7)), Action::SmallerStep, dim(step > STEPS[0]));
+    p.c.text(&lang.percentage(step as f32), SMALL, RIGHT - 45.0, row(7), Align::Center, t.text);
+    p.icon_button(glyph::PLUS, (RIGHT - 8.0, row(7)), Action::LargerStep, dim(step < STEPS[STEPS.len() - 1]));
 
     p.footer_link(lang.quit, Action::Quit);
     p.hits
@@ -1847,7 +1830,7 @@ mod tests {
         let mut seen: Vec<_> = Kind::ALL.map(|k| Flag::Button(k).index()).to_vec();
         seen.extend([Flag::Bluetooth, Flag::Network, Flag::Muted, Flag::Playing, Flag::Player].map(Flag::index));
         seen.extend([Flag::Light, Flag::Together, Flag::Sun, Flag::Louder, Flag::Loudest].map(Flag::index));
-        seen.extend([Flag::Accent, Flag::Shuffle, Flag::Repeat, Flag::RepeatOne].map(Flag::index));
+        seen.extend([Flag::Accent, Flag::Shuffle, Flag::Repeat, Flag::RepeatOne, Flag::Fine].map(Flag::index));
         seen.extend([Flag::Microphone, Flag::Captions, Flag::Keys, Flag::Tray, Flag::Autostart].map(Flag::index));
         seen.sort();
         assert_eq!(seen, (0..Flag::COUNT).collect::<Vec<_>>());
@@ -1933,7 +1916,8 @@ mod tests {
                 .for_each(|text| check(text, CAPTION, tile));
             [lang.buttons_hint, lang.buttons_more].iter().for_each(|text| check(text, CAPTION, whole));
             [lang.sound_settings, lang.add_device, lang.quit].iter().for_each(|text| check(text, SMALL, whole));
-            let toggles = [lang.captions, lang.player, lang.microphone_slider, lang.keys, lang.tray, lang.autostart];
+            let toggles =
+                [lang.captions, lang.player, lang.microphone_slider, lang.fine, lang.keys, lang.tray, lang.autostart];
             toggles.iter().for_each(|text| check(text, BODY, whole - 52.0));
             check(lang.wheel_step, BODY, whole - 108.0);
             let colors = segment(&gfx, lang.neutral) + segment(&gfx, lang.accent);

@@ -9,7 +9,6 @@ use barkit::gfx::{Align, Canvas, Color, Font, Gfx, Image, Rect};
 use barkit::theme::Theme;
 use quickbar::audio::{App, Device as Output, Form, Sound, Volume};
 use quickbar::bluetooth::{Bluetooth, Device, Kind as DeviceKind, Link};
-use quickbar::hand::Way;
 use quickbar::lang::Lang;
 use quickbar::media::{Cover, Other, Program, Repeat, Track};
 use quickbar::monitors::Monitors;
@@ -383,7 +382,7 @@ fn main() -> windows::core::Result<()> {
             all.push((format!("loupe-{level}-{seen}"), page));
         }
         for level in [64.0, 98.0] {
-            let settings = Settings { way: Way::Buttons, ..whole.settings.clone() };
+            let settings = Settings { fine: true, ..whole.settings.clone() };
             let fine = State { settings: &settings, level, ..s };
             let over = Pointer { hover: Some(Action::Finer(Knob::Level, true)), ..none };
             let page = draw(ui::PEEK, over, &|c, sheet| ui::peek_page(c, sheet, &fine));

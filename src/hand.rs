@@ -1,21 +1,5 @@
 //! A hand on a slider. The slider shows a piece of itself larger once the mouse stands still.
 
-/// An experiment: one of them stays, the rest go.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Way {
-    /// The slider is always right under the mouse.
-    Direct,
-    /// Held still, it opens a scale. The wheel over it moves by one percent.
-    #[default]
-    Loupe,
-    /// The same, and two buttons for one percent beside it.
-    Buttons,
-}
-
-impl Way {
-    pub const ALL: [Self; 3] = [Self::Direct, Self::Loupe, Self::Buttons];
-}
-
 /// Closer than this to the end of the filled part, the mouse takes it without a jump.
 const TAKES: f32 = 16.0;
 /// A catch-up with the mouse is spread over this way.

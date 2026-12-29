@@ -8,7 +8,7 @@ mod light;
 use crate::audio::{self, Audio, Sound, stepped};
 use crate::bluetooth::{self, Bluetooth, Link, Radios};
 use crate::exe;
-use crate::hand::{Hand, Place, Way};
+use crate::hand::{Hand, Place};
 use crate::keys::{self, Keys};
 use crate::media::{self, Media, Repeat, Track};
 use crate::network::{self, Network, Networks};
@@ -545,6 +545,7 @@ impl App {
             Flag::Tray => s.tray,
             Flag::Autostart => self.autostart,
             Flag::Accent => s.accent,
+            Flag::Fine => s.fine,
             Flag::Shuffle => self.track.as_ref().is_some_and(|t| t.shuffle == Some(true)),
             Flag::Repeat => self.repeat() != Repeat::Off,
             Flag::RepeatOne => self.repeat() == Repeat::One,
@@ -558,7 +559,7 @@ impl App {
     fn sync_flags(&mut self, ms: f32) {
         let rest = [Flag::Bluetooth, Flag::Network, Flag::Muted, Flag::Playing, Flag::Player];
         let more = [Flag::Microphone, Flag::Captions, Flag::Keys, Flag::Tray, Flag::Autostart];
-        let lights = [Flag::Light, Flag::Together, Flag::Sun, Flag::Louder, Flag::Loudest, Flag::Accent];
+        let lights = [Flag::Light, Flag::Together, Flag::Sun, Flag::Louder, Flag::Loudest, Flag::Accent, Flag::Fine];
         let modes = [Flag::Shuffle, Flag::Repeat, Flag::RepeatOne];
         for flag in Kind::ALL.map(Flag::Button).into_iter().chain(rest).chain(more).chain(lights).chain(modes) {
             let to = self.on(flag) as u8 as f32;
@@ -1228,7 +1229,7 @@ impl App {
             Action::Microphone => s.microphone = !s.microphone,
             Action::Captions => s.captions = !s.captions,
             Action::Accent(accent) => s.accent = accent,
-            Action::Way(way) => s.way = way,
+            Action::Fine => s.fine = !s.fine,
             Action::LightSlider => s.light = !s.light,
             Action::Together => s.together = !s.together,
             Action::SunIcon => {
@@ -1327,14 +1328,11 @@ impl App {
             Some(Action::Finer(knob, _)) => Some(knob.slider()),
             other => other.filter(|a| a.slides() && *a != Action::Seek),
         };
-        if let Some(slider) = over.filter(|_| self.store.settings.way != Way::Direct) {
+        if let Some(slider) = over {
             self.step_fine(slider, notches);
             return self.keep_peek();
         }
         match self.hit(point) {
-            Some(Action::MicrophoneLevel | Action::MuteMicrophone) => self.step(Action::MicrophoneLevel, notches),
-            Some(Action::App(i) | Action::MuteApp(i)) => self.step(Action::App(i), notches),
-            Some(Action::Light(i) | Action::Sun(i)) => self.step_light(i, notches, false),
             Some(Action::Seek) => self.step(Action::Seek, notches),
             _ if self.page == Page::Glow => self.step_light(self.own(), notches, false),
             _ if matches!(self.page, Page::Main | Page::Player | Page::Peek) => self.nudge(notches),
@@ -1384,7 +1382,7 @@ impl App {
 
     /// The mouse holds a slider that can show a piece of itself larger.
     fn guide(&mut self, slider: Action, x: f32, first: bool) {
-        let fine = self.store.settings.way == Way::Buttons;
+        let fine = self.store.settings.fine;
         let ((at, over), span) = (ui::level_at(slider, x, fine), ui::span(slider, fine));
         let (place, level) = (Place { x, at, over }, self.level_of(slider));
         let hand = match &mut self.hand {
@@ -1527,13 +1525,8 @@ impl App {
     /// Moves what is held with the mouse.
     fn drag(&mut self, point: (f32, f32), first: bool) {
         match self.captured {
-            Some(slider) if slider.slides() && slider != Action::Seek && self.store.settings.way != Way::Direct => {
-                self.guide(slider, point.0, first);
-            }
             Some(slider) if slider.slides() && slider != Action::Seek => {
-                let (level, over) = ui::level_at(slider, point.0, false);
-                self.pull = Tween::at(ui::pull(over));
-                self.set_level(slider, level.round(), if first { WHEEL_MS } else { 0.0 });
+                self.guide(slider, point.0, first);
             }
             Some(Action::Seek) => {
                 let Some(line) = self.hits.iter().find(|h| h.action == Action::Seek).map(|h| h.rect) else { return };

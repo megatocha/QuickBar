@@ -145,6 +145,7 @@ texts! {
     slider_color,
     neutral,
     accent,
+    fine,
     wheel_step,
     keys,
     tray,

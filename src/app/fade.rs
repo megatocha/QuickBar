@@ -98,7 +98,7 @@ impl App {
             }
         }
         let s = &self.store.settings;
-        (s.way as u8).hash(&mut h);
+        s.fine.hash(&mut h);
         let point = |a: &Option<Action>| matches!(a, Some(Action::Point(_)));
         let chosen = [self.pointer.hover, self.pointer.focus].into_iter().find(point).flatten();
         let chosen = chosen.map(|a| if let Action::Point(i) = a { i } else { 0 });

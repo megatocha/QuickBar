@@ -59,6 +59,7 @@ pub static TEXT: Text = Text {
     slider_color: "Цвет ползунков",
     neutral: "Обычный",
     accent: "Системный",
+    fine: "Кнопки − и + у ползунков",
     wheel_step: "Шаг колеса мыши",
     keys: "Открывать по Win+A",
     tray: "Открывать значками у часов",

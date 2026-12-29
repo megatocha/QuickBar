@@ -16,7 +16,8 @@ Quick settings for Windows 11 that open in place of the ones of Windows, from Wi
 - **Brightness.** Every monitor has a slider in the window. In place of the network icon stands a sun, with short rays below 50%. When the internet is gone, the icon of Windows comes back. At zero volume the speaker gets a cross, Windows itself shows pale waves there. Several monitors can move together and keep the difference between them.
 - **Schedule.** A curve for the whole day, its points are dragged with the mouse. Brightness set by hand stays until the next point. After sleep every monitor gets its brightness back.
 - **The wheel** over the sun changes the brightness, over the speaker the volume, and shows only the slider for a second. The right button opens the settings of the brightness or the page with the sound, the middle one over the speaker mutes.
-- The player, a slider for the microphone, the color of the sliders and the step of the wheel are in the settings. So are Win+A, the sun and the icons: each can be given back to Windows.
+- **Every percent.** Hold a slider and keep the mouse still: it opens a scale with a mark for every percent. The wheel over a slider moves it by 1%. Buttons − and + beside the sliders can be turned on in the settings.
+- The player, a slider for the microphone, the color of the sliders and the step of the wheel over the icons are in the settings. So are Win+A, the sun and the icons: each can be given back to Windows.
 - English, Russian and Ukrainian, light, dark and high-contrast themes, the keyboard.
 
 External monitors are controlled over DDC/CI, which can be turned off in the menu of the monitor itself. Built-in screens of laptops are controlled through Windows.
