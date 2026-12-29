@@ -13,14 +13,7 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::Threading::*;
 use windows::core::{GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, Result, implement, interface};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Form {
-    #[default]
-    Speakers,
-    Headphones,
-    Screen,
-    Microphone,
-}
+pub use barkit::sound::Form;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Device {
