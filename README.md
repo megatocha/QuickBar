@@ -2,7 +2,7 @@
 
 <h1 align="center">QuickBar <a href="https://github.com/megatocha"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/leafen/title-dark.svg"><img align="right" src=".github/leafen/title-light.svg" width="20%" alt="leafen.eu" title="leafen.eu"></picture></a><picture><img align="left" src=".github/leafen/gap.svg" width="20%" alt=""></picture></h1>
 
-<p align="center">Quick settings for Windows 11 in place of the ones of Windows: sound, brightness, player, Bluetooth.</p>
+<p align="center">Quick settings for Windows 11 in place of the ones of Windows: sound, brightness, player, Bluetooth, keyboard languages.</p>
 
 <p align="center">
   <a href="https://github.com/megatocha/QuickBar/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/v/release/megatocha/QuickBar?label=version&style=for-the-badge&color=1b6fa8&labelColor=262b33&logo=github&logoColor=white"><img src="https://img.shields.io/github/v/release/megatocha/QuickBar?label=version&style=for-the-badge&color=1b6fa8&labelColor=e6e9ed&logo=github&logoColor=1f2328" height="28" alt="Latest version"></picture></a>
@@ -71,7 +71,23 @@ It opens from Win+A and from the network and sound icons at the clock. The taskb
 - Hold a slider and keep the mouse still: it opens a scale with a mark for every percent. The wheel over a slider moves it by 1%.
 - The sun has short rays below 50%. When the internet is gone, the icon of Windows comes back. At zero volume the speaker gets a cross, Windows itself shows pale waves there.
 
-Win+A, the sun and the icons can each be given back to Windows in the settings. The player, the slider of the microphone, buttons − and + beside the sliders, their color and the step of the wheel are there too.
+### Keyboard languages
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/languages-dark.png">
+    <img src="docs/images/en/languages-light.png" width="384" alt="A strip with four languages, German is chosen">
+  </picture>
+</p>
+
+Win+Space and Alt+Shift open a strip in place of the list of Windows. Every language always stands at the same place.
+
+- A short press goes back to the last language, like Alt+Tab between two windows.
+- Hold the keys to choose another one: press again, its number, an arrow or click it. Shift goes the other way, Esc cancels. Nothing changes until the keys are let go.
+- Caps Lock can change the language too, turn it on in the settings. Capital letters are Shift+Caps Lock then.
+- A click on the letters of the language at the clock opens the same strip, the right button opens its settings.
+
+Win+A, the sun, the icons and each of the keys for the languages can be given back to Windows in the settings. The player, the slider of the microphone, buttons − and + beside the sliders, their color and the step of the wheel are there too.
 
 ## Which monitors work
 
@@ -104,13 +120,13 @@ The exe has no code signing certificate, so Windows may show "Windows protected 
 
 - The SHA-256 is in the description of every release. Compare it with `Get-FileHash QuickBar.exe`
 - The code is all here, and `./build.ps1` builds the program from it.
-- To catch Win+A, the program gets every key press from Windows, looks only for this combination and keeps nothing: [src/keys.rs](src/keys.rs). With Win+A turned off in the settings it doesn't get them.
+- To catch Win+A and the keys for the languages, the program gets every key press from Windows, looks only for these combinations and keeps nothing: [src/keys.rs](src/keys.rs). With all of them turned off in the settings it doesn't get them.
 - It doesn't ask for administrator rights. It goes to the network only for updates: it asks GitHub for the latest release and checks the SHA-256 of what it has downloaded. With "Update automatically" turned off there are no requests at all.
 
 ## What it does not do
 
 - Choosing a Wi-Fi network, a VPN and pairing a new device open the windows of Windows.
-- Win+A does not reach QuickBar while a window of a program started as administrator is in front: Windows does not let the keys through. The window of Windows opens then. The same happens on purpose while something runs in full screen.
+- Win+A, Win+Space and Alt+Shift do not reach QuickBar while a window of a program started as administrator is in front: Windows does not let the keys through. Windows itself answers to them then. The same happens on purpose while something runs in full screen.
 - Bluetooth Low Energy devices, most mice among them, are not in the list.
 
 Do not disturb, night light and switching the output have no public interface in Windows. They work the way they do in other open programs, and an update of Windows may break them.

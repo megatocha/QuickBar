@@ -27,6 +27,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 const SCALE: f32 = 2.0;
+const FOUR: [(&str, &str); 4] = [("ENG", "English"), ("DEU", "Deutsch"), ("УКР", "Українська"), ("РУС", "Русский")];
 
 fn cover() -> Cover {
     let sizes = ui::cover_pixels(SCALE);
@@ -492,13 +493,12 @@ fn main() -> windows::core::Result<()> {
             draw(ui::languages_height(), none, &|c, sheet| ui::languages_page(c, sheet, &s)),
         ));
         all.push(("typing".into(), draw(ui::typing_height(&s), none, &|c, sheet| ui::typing_page(c, sheet, &s))));
-        let four = [("ENG", "English"), ("DEU", "Deutsch"), ("УКР", "Українська"), ("РУС", "Русский")];
         let twins = [("ENG", "United States-International"), ("ENG", "United Kingdom"), ("日本語", "日本語")];
         let over = Pointer { hover: Some(Action::Layout(1)), ..none };
         for (name, all_of_them, look) in [
-            ("strip", &four[..], (3.0, true, none)),
-            ("strip-half", &four, (0.4, true, none)),
-            ("strip-mouse", &four, (3.0, false, over)),
+            ("strip", &FOUR[..], (3.0, true, none)),
+            ("strip-half", &FOUR, (0.4, true, none)),
+            ("strip-mouse", &FOUR, (3.0, false, over)),
             ("strip-twins", &twins, (0.0, true, none)),
         ] {
             all.push((name.into(), strip(&gfx, &theme, blur, &layouts(all_of_them), look)));
@@ -567,6 +567,10 @@ fn readme(dir: &str, lang: Lang) -> windows::core::Result<()> {
             let file = Path::new(dir).join("images").join(lang.tag).join(format!("{name}-{suffix}.png"));
             in_a_row(&gfx, row)?.save(&file)?;
         }
+        let languages = layouts(&FOUR);
+        let strip = strip(&gfx, &theme, blur, &languages, (1.0, true, none));
+        let file = Path::new(dir).join("images").join(lang.tag).join(format!("languages-{suffix}.png"));
+        in_a_row(&gfx, &[strip])?.save(&file)?;
     }
     Ok(())
 }

@@ -27,15 +27,19 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 | `src/app.rs` | Windows, the message loop, input, when to draw |
 | `src/app/cover.rs` | The window over the network and sound icons: the sun, the wheel, the color of the taskbar behind it |
 | `src/app/fade.rs` | Melts one frame into another when names, icons or marks change |
+| `src/app/strip.rs` | The strip with the languages of the keyboard: what the keys do, its own window |
+| `src/app/badge.rs` | The window over the letters of the language at the clock |
 | `src/app/light.rs` | The schedule at work, monitors that come and go |
 | `src/ui.rs` | Lays out and draws the pages, knows nothing about windows |
 | `src/ui/light.rs` | Draws the sun over the icon, the sliders and the pages of the brightness |
+| `src/ui/strip.rs` | Draws the strip and the page with its settings |
 | `src/hand.rs` | A mouse that holds a slider: taking it without a jump, the scale with every percent |
 | `src/monitors.rs` | What is known about every monitor and what is wanted from it |
 | `src/screens.rs`, `src/ddc.rs`, `src/panel.rs` | A thread for every monitor, DDC/CI, built-in screens |
 | `src/schedule.rs` | The curve of the day |
-| `src/keys.rs` | Catches Win+A |
-| `src/tray.rs` | Finds the network and sound icons on the taskbar |
+| `src/keys.rs` | Catches Win+A, Win+Space, Alt+Shift and Caps Lock. `Watch` decides, and it is tested without a keyboard |
+| `src/layouts.rs` | The languages of the keyboard, which one was before, changing them |
+| `src/tray.rs` | Finds the network and sound icons and the letters of the language on the taskbar |
 | `src/audio.rs`, `src/exe.rs` | Volumes, devices, programs with their names, icons and windows |
 | `src/bluetooth.rs` | The adapter, paired devices, connecting |
 | `src/media.rs` | What plays now and what the other players have, the cover and the blurred background |
@@ -53,6 +57,7 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 - **The only requests to the network are updates**, in `update` of barkit, and with updates turned off there are none. Both READMEs promise that.
 - **An update must not be noticed.** The program restarts by itself only when nothing that lives in its memory is lost, see `try_restart`.
 - **The hook does nothing but look at the key.** While it thinks, the whole system waits.
+- **The strip with the languages never takes the focus.** The language changes in the window that has it, and Windows hands it on to the rest. A short press goes to the last language, and the tiles never change places.
 - **Nothing opens over a full screen.** A test that opens the window or presses keys first checks that no game or film is in front.
 - **Texts live only in `src/lang`.** A new line goes into every language file, and `every_language_fits` checks that they fit. The tone is formal and neutral.
 - **Keep logic apart from Windows.** What can be tested without a window goes to a source, `settings.rs` or `ui.rs`, with a test next to it.
