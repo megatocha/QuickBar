@@ -57,7 +57,7 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 - No device names with people's names, Bluetooth addresses or paths with a user name in tests and pictures.
 - Comments explain why, not what. English, short sentences. No `unwrap` on anything that comes from outside.
 - A commit starts with a verb: `Add`, `Fix`, `Draw`.
-- Versions are `major.minor.patch`: fixes change the last number, new features the middle one, the first one only with the owner's consent. Tags and releases only when the owner asks.
+- Versions are `major.minor.patch`: fixes change the last number, new features the middle one, the first one only with the owner's consent. Tags and releases only when the owner asks. For a release: the version in `Cargo.toml`, the pictures, `./build.ps1`, a commit, the tag `v0.1.0`, `gh release create` with `dist/QuickBar.exe` and its SHA-256.
 
 ## What nobody has checked yet
 

@@ -22,6 +22,10 @@ Quick settings for Windows 11 that open in place of the ones of Windows, from Wi
 
 External monitors are controlled over DDC/CI, which can be turned off in the menu of the monitor itself. Built-in screens of laptops are controlled through Windows.
 
+## Installation
+
+Download [QuickBar.exe](https://github.com/megatocha/QuickBar/releases/latest/download/QuickBar.exe), put it into any folder and run it. The exe is not signed, so Windows may show a blue window at the first start: "More info", then "Run anyway". QuickBar does not look for updates, new versions are on the [releases page](https://github.com/megatocha/QuickBar/releases).
+
 ## Numbers
 
 The exe is 0.9 MB. In the background it takes 7 MB of its own memory and 0.05 s of processor time in 50 s. Measured on Windows 11 24H2 with one monitor.
