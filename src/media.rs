@@ -295,7 +295,14 @@ impl Programs {
         let look = || {
             let (name, icon, listed) = match crate::exe::listed(id, size) {
                 Some((name, icon)) => (name, icon, true),
-                None => (file_name(id), None, false),
+                // A program without an identifier is known by its exe, which the Start menu cannot open.
+                None => match crate::exe::running(id) {
+                    Some(path) => {
+                        let (name, icon) = crate::exe::look(&path, size);
+                        (name, icon, false)
+                    }
+                    None => (file_name(id), None, false),
+                },
             };
             Arc::new(Program { id: id.to_owned(), name, icon, listed })
         };

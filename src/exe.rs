@@ -3,17 +3,39 @@
 use crate::audio::{file_name, path_of};
 use barkit::gfx::Image;
 use std::ffi::c_void;
-use windows::Win32::Foundation::{HWND, LPARAM, SIZE};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, SIZE};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, w};
 
 pub fn look(path: &str, size: i32) -> (String, Option<Image>) {
-    (description(path).filter(|name| !name.is_empty()).unwrap_or_else(|| file_name(path)), icon(path, size))
+    // A program that says nothing about itself may still have a name in the Start menu.
+    let name = description(path).filter(|name| !name.is_empty()).or_else(|| Some(listed(path, 0)?.0));
+    (name.unwrap_or_else(|| file_name(path)), icon(path, size))
+}
+
+/// The path of a running program by the name of its exe.
+pub fn running(name: &str) -> Option<String> {
+    let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    unsafe {
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut path = None;
+        let mut more = Process32FirstW(all, &mut entry);
+        while path.is_none() && more.is_ok() {
+            let length = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
+            if String::from_utf16_lossy(&entry.szExeFile[..length]).eq_ignore_ascii_case(name) {
+                path = path_of(entry.th32ProcessID);
+            }
+            more = Process32NextW(all, &mut entry);
+        }
+        let _ = CloseHandle(all);
+        path
+    }
 }
 
 /// What opens a program the way the Start menu does it.
