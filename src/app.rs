@@ -1384,7 +1384,8 @@ impl App {
     fn guide(&mut self, slider: Action, x: f32, first: bool) {
         let fine = self.store.settings.fine;
         let ((at, over), span) = (ui::level_at(slider, x, fine), ui::span(slider, fine));
-        let (place, level) = (Place { x, at, over }, self.level_of(slider));
+        let across = ui::across(slider, x, fine);
+        let (place, level) = (Place { x, at, over, across }, self.level_of(slider));
         let hand = match &mut self.hand {
             Some(hand) if !first => {
                 hand.moved(place, span);

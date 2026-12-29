@@ -629,17 +629,22 @@ impl<'a> Page<'a> {
         let (from, to) = (s.held.window.0 * loupe, 100.0 + (s.held.window.1 - 100.0) * loupe);
         let right = shape.x + shape.w;
         // The scale moves by whole pixels, or its marks and numbers tremble against each other.
-        let unit = (shape.w - shape.h) / (to - from) * self.c.scale;
+        // The round end stays behind the mouse, the edge on the scale is right under it.
+        let knob = shape.h * (1.0 - loupe);
+        let unit = (shape.w - knob) / (to - from) * self.c.scale;
         let shift = if loupe == 1.0 { (from * unit).round() / unit - from } else { 0.0 };
         let (from, to) = (from + shift, to + shift);
         let level = if loupe > 0.0 { s.held.exact + shift } else { s.level };
         // Where the filled part ends at this level.
-        let along = |level: f32| shape.x + shape.h + (shape.w - shape.h) * (level - from) / (to - from);
-        let end = along(level).clamp(shape.x + shape.h, right);
+        let along = |level: f32| shape.x + knob + (shape.w - knob) * (level - from) / (to - from);
+        let end = along(level).clamp(shape.x + knob, right);
         let part = Rect { w: end - shape.x, ..shape };
         let round = shape.h / 2.0;
-        if loupe > 0.0 {
-            // A straight edge points at the scale. Near the end of the slider it has to stay inside of it.
+        if loupe == 1.0 {
+            // A straight edge points at the scale.
+            self.c.clipped(part, |c| c.fill(shape, round, color));
+        } else if loupe > 0.0 {
+            // On the way to it. Near the end of the slider it has to stay inside of it.
             let sharp = (round + (2.0 - round) * loupe).max(round - (right - end)).min(round);
             let half = self.c.snap(shape.x + round) - shape.x;
             self.c.clipped(Rect { w: half, ..shape }, |c| c.fill(part, round, color));
@@ -690,12 +695,10 @@ impl<'a> Page<'a> {
                 }
                 if new > 0.0 {
                     scale(c, shape, from.max(0.0)..to.min(100.0), &along, color.fade(new));
+                    // The number takes the place of the icon, the scale needs all the rest.
+                    c.text(&number, SMALL.bold(), r.x + radius + 2.0, middle, Align::Center, color.fade(new));
                 }
             });
-        }
-        if new > 0.0 {
-            // The number takes the place of the icon, the scale needs all the rest.
-            self.c.text(&number, SMALL.bold(), r.x + radius + 2.0, middle, Align::Center, on_color.fade(new));
         }
         self.focus(shape, round, s.action);
     }
@@ -807,6 +810,11 @@ fn along(x: f32, left: f32, width: f32, knob: f32) -> (f32, f32) {
 pub fn level_at(action: Action, x: f32, fine: bool) -> (f32, f32) {
     let knob = if let Action::App(_) = action { APP } else { SLIDER };
     along(x, PAD, span(action, fine) + knob, knob)
+}
+
+/// Where the mouse is from one edge of a slider to the other, from 0 to 100.
+pub fn across(action: Action, x: f32, fine: bool) -> f32 {
+    along(x, PAD, span(action, fine) + if let Action::App(_) = action { APP } else { SLIDER }, 0.0).0
 }
 
 /// How many units there are between 0 and 100.
