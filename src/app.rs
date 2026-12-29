@@ -26,7 +26,7 @@ use light::Lights;
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -87,6 +87,9 @@ const SCROLL: f32 = 72.0;
 const MARGIN: f32 = 12.0;
 /// A button starts to move only after this much, a click is never perfectly still.
 const SLACK: f32 = 5.0;
+
+/// The taskbar the window hides behind.
+static BAR: AtomicIsize = AtomicIsize::new(0);
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -817,6 +820,7 @@ impl App {
         // At the end of the taskbar, where the window of Windows opens too.
         let end = if bar.vertical() { bar.rect.bottom - bar.rect.top } else { bar.rect.right - bar.rect.left };
         let (x, y) = bar.place((w, h), end, margin, 1.0 - self.open.value());
+        BAR.store(bar.window.0 as isize, Ordering::Relaxed);
         // ShowWindow would raise the window to the very top, and this way it never covers a game.
         let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
         let _ = unsafe { SetWindowPos(self.flyout, Some(bar.window), x, y, w, h, flags) };
@@ -1583,6 +1587,12 @@ unsafe extern "system" fn flyout_proc(window: HWND, msg: u32, wparam: WPARAM, lp
         WM_NCHITTEST => return LRESULT(HTCLIENT as isize),
         // The old frame would be drawn into the window and shine through: a stripe for every step it grows.
         WM_NCPAINT => return LRESULT(0),
+        // A click raises the window over the taskbar, and its shadow falls on the icons there.
+        WM_WINDOWPOSCHANGING => {
+            if let Some(pos) = unsafe { (lparam.0 as *mut WINDOWPOS).as_mut() } {
+                pos.hwndInsertAfter = HWND(BAR.load(Ordering::Relaxed) as _);
+            }
+        }
         // Windows turns the blur off for inactive windows, and the wheel opens this one without focus.
         // -1 is there for the same frame.
         WM_NCACTIVATE => return unsafe { DefWindowProcW(window, msg, WPARAM(1), LPARAM(-1)) },
