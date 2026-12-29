@@ -1,5 +1,13 @@
 #![cfg(windows)]
 
+/// Where updates come from. `build.ps1` marks the official builds.
+pub const PROGRAM: barkit::update::Program = barkit::update::Program {
+    repository: "megatocha/QuickBar",
+    file: "QuickBar.exe",
+    version: env!("CARGO_PKG_VERSION"),
+    official: option_env!("QUICKBAR_OFFICIAL").is_some(),
+};
+
 pub mod app;
 pub mod audio;
 pub mod bluetooth;
@@ -13,7 +21,6 @@ pub mod media;
 pub mod monitors;
 pub mod network;
 pub mod panel;
-pub mod radio;
 pub mod schedule;
 pub mod screens;
 pub mod settings;

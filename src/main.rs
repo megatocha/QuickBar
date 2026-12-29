@@ -1,36 +1,34 @@
 #![windows_subsystem = "windows"]
 
-use barkit::shell;
-use quickbar::app;
+use barkit::instance::Instance;
+use barkit::{shell, update};
 use quickbar::lang::{Lang, fill};
 use quickbar::settings::Store;
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, LPARAM, WPARAM};
-use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, FindWindowW, PostMessageW};
+use quickbar::{PROGRAM, app};
 use windows::core::w;
 
 fn main() {
+    if let Some(code) = PROGRAM.asked() {
+        std::process::exit(code);
+    }
     let windows = shell::Windows::current();
     if !windows.suits() {
         let lang = Lang::system();
         let text = fill(lang.needs_windows_11_text, [("windows", &format!("Windows {windows}"))]);
         return shell::say(lang.needs_windows_11, &text);
     }
-    let _instance = unsafe {
-        let instance = CreateMutexW(None, false, w!("Local\\QuickBar"));
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            // Already running: let it show its window.
-            let _ = AllowSetForegroundWindow(ASFW_ANY);
-            if let Ok(hub) = FindWindowW(app::HUB_CLASS, None) {
-                let _ = PostMessageW(Some(hub), app::WM_OPEN, WPARAM(0), LPARAM(0));
-            }
-            return;
-        }
-        instance
-    };
+    // The second one makes the first show its window.
+    let Some(instance) = Instance::new(w!("Local\\QuickBar"), app::HUB_CLASS, app::WM_OPEN) else { return };
     let store = Store::open();
     let lang = store.settings.lang();
-    if let Err(error) = app::run(store) {
-        shell::say(lang.failed, &format!("{error}\n\nWindows {windows}\n\n{}", lang.failed_text));
+    let updates = PROGRAM.possible().then(|| PROGRAM.download());
+    match app::run(store, updates) {
+        Ok(app::Exit::Quit) => {}
+        Ok(app::Exit::Restart) => {
+            // Otherwise the new version would take us for a program that is already running.
+            drop(instance);
+            update::restart();
+        }
+        Err(error) => shell::say(lang.failed, &format!("{error}\n\nWindows {windows}\n\n{}", lang.failed_text)),
     }
 }

@@ -30,7 +30,7 @@
 <table align="center">
   <tr>
     <td align="center" width="25%"><h3>0.9 MB</h3>one file,<br>nothing to install</td>
-    <td align="center" width="25%"><h3>7 MB</h3>of memory<br>in the background</td>
+    <td align="center" width="25%"><h3>9 MB</h3>of memory<br>in the background</td>
     <td align="center" width="25%"><h3>0.1%</h3>of one core<br>in the background</td>
     <td align="center" width="25%"><h3>0</h3>accounts, ads<br>and telemetry</td>
   </tr>
@@ -84,7 +84,7 @@ Only the brightness is written to a monitor, nothing else in its settings is tou
 
 ## Not tested yet
 
-This is the first release. The reading of the system, the wheel over the icons, the pictures and the unit tests have been checked. The rest of the live window has not: Win+A, clicks on the icons, connecting headphones, night light and do not disturb. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen. If something is wrong, [tell about it](https://github.com/megatocha/QuickBar/issues/new).
+The program is young. The reading of the system, the wheel over the icons, the pictures and the unit tests have been checked. The rest of the live window has not: Win+A, clicks on the icons, connecting headphones, night light and do not disturb. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen. If something is wrong, [tell about it](https://github.com/megatocha/QuickBar/issues/new).
 
 ## Install
 
@@ -94,7 +94,7 @@ This is the first release. The reading of the system, the wheel over the icons, 
 
 It needs Windows 11 on a 64-bit x86 processor.
 
-QuickBar doesn't look for updates. New versions are on the [releases page](https://github.com/megatocha/QuickBar/releases): close the program and replace the exe.
+New versions install themselves: QuickBar looks for them on GitHub every four hours and restarts when its window is closed and nothing runs in full screen. This can be turned off in the settings. Version 0.1.0 could not do it yet: close it and replace the exe with the one from the [releases page](https://github.com/megatocha/QuickBar/releases).
 
 To remove it, turn off "Start with Windows", press "Close QuickBar" in the settings and delete the exe together with the folder `%APPDATA%\QuickBar`.
 
@@ -105,7 +105,7 @@ The exe has no code signing certificate, so Windows may show "Windows protected 
 - The SHA-256 is in the description of every release. Compare it with `Get-FileHash QuickBar.exe`
 - The code is all here, and `./build.ps1` builds the program from it.
 - To catch Win+A, the program gets every key press from Windows, looks only for this combination and keeps nothing: [src/keys.rs](src/keys.rs). With Win+A turned off in the settings it doesn't get them.
-- It doesn't ask for administrator rights and has no code that sends anything over the network.
+- It doesn't ask for administrator rights. It goes to the network only for updates: it asks GitHub for the latest release and checks the SHA-256 of what it has downloaded. With "Update automatically" turned off there are no requests at all.
 
 ## What it does not do
 

@@ -5,6 +5,7 @@ mod cover;
 mod fade;
 mod light;
 
+use crate::PROGRAM;
 use crate::audio::{self, Audio, Sound, stepped};
 use crate::bluetooth::{self, Bluetooth, Link, Radios};
 use crate::exe;
@@ -12,17 +13,18 @@ use crate::hand::{Hand, Place};
 use crate::keys::{self, Keys};
 use crate::media::{self, Media, Repeat, Track};
 use crate::network::{self, Network, Networks};
-use crate::radio::{RadioWatch, radio_event};
 use crate::settings::{Kind, Settings, Store};
 use crate::switches::{self, States, Switches};
 use crate::tray::Tray;
 use crate::ui::{self, Action, Flag, Held, Hit, Picker, Pointer, Side};
 use barkit::anim::{self, Tween};
 use barkit::gfx::{Canvas, Gfx};
+use barkit::radio::{RadioWatch, radio_event};
 use barkit::shell::{self, Edge, Taskbar};
 use barkit::startup::Startup;
 use barkit::theme::Theme;
 use barkit::turn::{self, Turn, Way};
+use barkit::update::{Fetch, News, Updater};
 use cover::Cover;
 use fade::Fade;
 use light::Lights;
@@ -64,9 +66,12 @@ const TIMER_BEHIND: usize = 5;
 const TIMER_LOOK: usize = 6;
 const TIMER_LOUPE: usize = 7;
 const TIMER_REPEAT: usize = 8;
+const TIMER_UPDATE: usize = 9;
 
 /// The mouse has to stand still this long for the loupe.
 const LOUPE_MS: u32 = 350;
+/// A new version waits this long after the window has closed, and looks this often whether a game is over.
+const UPDATE_MS: u32 = 15_000;
 /// A held button repeats after the first time and then this often.
 const HOLD_MS: u32 = 400;
 const REPEAT_MS: u32 = 60;
@@ -221,6 +226,11 @@ struct App {
     states: States,
     awake: bool,
     autostart: bool,
+    /// None if this exe is not the one to update itself.
+    updater: Option<Updater>,
+    news: Option<News>,
+    /// The new version is in place and starts after this one.
+    restart: bool,
 
     keys: Option<Keys>,
     tray: Tray,
@@ -307,7 +317,16 @@ struct Moving {
     cover: bool,
 }
 
-pub fn run(store: Store) -> Result<()> {
+/// Why the program ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Exit {
+    Quit,
+    Restart,
+}
+
+/// Without `updates` the program never looks for a new version.
+pub fn run(store: Store, updates: Option<Fetch>) -> Result<Exit> {
+    let restart;
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let cursor = LoadCursorW(None, IDC_ARROW)?;
@@ -339,6 +358,8 @@ pub fn run(store: Store) -> Result<()> {
         anim::ENABLED.store(shell::animations_enabled(), Ordering::Relaxed);
         STARTUP.repair();
 
+        let auto = store.settings.update;
+        let updater = updates.and_then(|fetch| Updater::start(PROGRAM, fetch, auto, news));
         let still = Tween::at(0.0);
         let mut app = App {
             gfx: Gfx::new(store.settings.lang().tag)?,
@@ -362,6 +383,9 @@ pub fn run(store: Store) -> Result<()> {
             states: States::default(),
             awake: false,
             autostart: STARTUP.enabled(),
+            updater,
+            news: None,
+            restart: false,
             keys: None,
             tray: Tray::new(news),
             cover: None,
@@ -423,9 +447,10 @@ pub fn run(store: Store) -> Result<()> {
         APP.set(Some(app));
         pump();
         with(App::remember);
+        restart = with(|app| app.restart) == Some(true);
         APP.set(None);
     }
-    Ok(())
+    Ok(if restart { Exit::Restart } else { Exit::Quit })
 }
 
 fn pump() {
@@ -461,6 +486,26 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 }
 
 impl App {
+    /// The new version is on the disk, all it needs is a moment when nobody needs the program.
+    fn restart_soon(&self) {
+        if self.news == Some(News::Installed) {
+            self.set_timer(TIMER_UPDATE, UPDATE_MS);
+        }
+    }
+
+    fn try_restart(&mut self) {
+        // Only this program keeps the computer awake, and only it knows about the brightness set by hand. When
+        // any of it ends, `restart_soon` is called again.
+        if self.canvas.is_some() || self.awake || self.by_hand() {
+            return self.stop_timer(TIMER_UPDATE);
+        }
+        // Nobody tells when a game is over, so the timer goes on.
+        if !shell::fullscreen_app() {
+            self.restart = true;
+            unsafe { PostQuitMessage(0) };
+        }
+    }
+
     fn set_timer(&self, timer: usize, ms: u32) {
         unsafe { SetTimer(Some(self.hub), timer, ms, None) };
     }
@@ -479,6 +524,11 @@ impl App {
     }
 
     fn receive(&mut self) {
+        if let Some(news) = self.updater.as_ref().and_then(Updater::news) {
+            self.news = Some(news);
+            self.stale = true;
+            self.restart_soon();
+        }
         if let Some(sound) = self.from.audio.news() {
             // The hand knows better: the answers are always a little behind it.
             let same = sound.apps.iter().map(|a| &a.path).eq(self.sound.apps.iter().map(|a| &a.path));
@@ -581,6 +631,7 @@ impl App {
             Flag::Keys => s.keys,
             Flag::Tray => s.tray,
             Flag::Autostart => self.autostart,
+            Flag::Update => s.update,
             Flag::Accent => s.accent,
             Flag::Fine => s.fine,
             Flag::Shuffle => self.track.as_ref().is_some_and(|t| t.shuffle == Some(true)),
@@ -595,7 +646,7 @@ impl App {
 
     fn sync_flags(&mut self, ms: f32) {
         let rest = [Flag::Bluetooth, Flag::Network, Flag::Muted, Flag::Playing, Flag::Player];
-        let more = [Flag::Microphone, Flag::Captions, Flag::Keys, Flag::Tray, Flag::Autostart];
+        let more = [Flag::Microphone, Flag::Captions, Flag::Keys, Flag::Tray, Flag::Autostart, Flag::Update];
         let lights = [Flag::Light, Flag::Together, Flag::Sun, Flag::Louder, Flag::Loudest, Flag::Accent, Flag::Fine];
         let modes = [Flag::Shuffle, Flag::Repeat, Flag::RepeatOne];
         for flag in Kind::ALL.map(Flag::Button).into_iter().chain(rest).chain(more).chain(lights).chain(modes) {
@@ -817,6 +868,7 @@ impl App {
             std::thread::spawn(move || shell::open(PCWSTR(target.as_ptr())));
         }
         shell::give_memory_back();
+        self.restart_soon();
     }
 
     /// Closes the window and opens something of Windows.
@@ -846,6 +898,11 @@ impl App {
                 same: self.song.1,
             }),
             position: self.seeking.unwrap_or_else(|| self.track.as_ref().map_or(0.0, Track::position)),
+            updates: self.updater.is_some(),
+            newer: match &self.news {
+                Some(News::Available(version)) => Some(version),
+                _ => None,
+            },
             network: &self.network,
             bluetooth: &self.bluetooth,
             level: self.level.value(),
@@ -882,7 +939,7 @@ impl App {
             Page::Player => ui::player_page_height(&s),
             Page::Sound => ui::sound_height(&s),
             Page::Devices => ui::devices_height(&s),
-            Page::Settings => ui::SETTINGS_HEIGHT,
+            Page::Settings => ui::settings_height(self.updater.is_some()),
             Page::Buttons => ui::buttons_page_height(s.settings),
             Page::Languages => ui::languages_height(),
             Page::Light => ui::light_height(&s),
@@ -1211,6 +1268,7 @@ impl App {
             Action::Sun(_) => self.turn_page(Page::Light),
             Action::Back => self.turn_page(self.parent()),
             Action::Resume => self.resume(),
+            Action::OpenReleases => self.leave(PROGRAM.releases()),
             Action::Quit => return unsafe { PostQuitMessage(0) },
             Action::Finer(knob, more) => {
                 if !std::mem::take(&mut self.repeated) {
@@ -1367,6 +1425,12 @@ impl App {
             Action::Autostart => {
                 STARTUP.set(!self.autostart);
                 self.autostart = STARTUP.enabled();
+            }
+            Action::AutoUpdate => {
+                s.update = !s.update;
+                if let Some(updater) = &self.updater {
+                    updater.turn(s.update);
+                }
             }
             Action::Language(language) => {
                 s.language = language;
@@ -1909,6 +1973,7 @@ unsafe extern "system" fn hub_proc(window: HWND, msg: u32, wparam: WPARAM, lpara
             TIMER_LOOK => app.look_for_screens(),
             TIMER_LOUPE => app.look_closer(),
             TIMER_REPEAT => app.press_again(),
+            TIMER_UPDATE => app.try_restart(),
             _ => {}
         },
         WM_DEVICECHANGE => {

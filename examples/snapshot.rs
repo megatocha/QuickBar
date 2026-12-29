@@ -124,6 +124,7 @@ impl World {
             Flag::Captions,
             Flag::Keys,
             Flag::Tray,
+            Flag::Update,
             Flag::Button(Kind::Night),
             Flag::Light,
             Flag::Sun,
@@ -203,6 +204,8 @@ impl World {
             track: self.track.as_ref(),
             change: None,
             position: self.position,
+            updates: true,
+            newer: None,
             network: &self.network,
             bluetooth: &self.bluetooth,
             level: self.sound.volume.map_or(0.0, |v| v.level),
@@ -419,12 +422,18 @@ fn main() -> windows::core::Result<()> {
             all.push((name.into(), draw(ui::sound_height(&s), pointer, &|c, sheet| ui::sound_page(c, sheet, &s))));
         }
         all.push(("devices".into(), draw(ui::devices_height(&s), none, &|c, sheet| ui::devices_page(c, sheet, &s))));
-        all.push(("settings".into(), draw(ui::SETTINGS_HEIGHT, none, &|c, sheet| ui::settings_page(c, sheet, &s))));
+        all.push((
+            "settings".into(),
+            draw(ui::settings_height(true), none, &|c, sheet| ui::settings_page(c, sheet, &s)),
+        ));
+        // A version that could not be installed, on a screen that is too low for the page.
+        let newer = State { newer: Some("99.0.0"), ..s };
+        all.push(("settings-low".into(), draw(420.0, none, &|c, sheet| ui::settings_page(c, sheet, &newer))));
         // The mark on its way to the other option.
         let mut flags = whole.flags;
         flags[Flag::Accent.index()] = 0.5;
         let half = State { on: &flags, ..s };
-        let page = draw(ui::SETTINGS_HEIGHT, none, &|c, sheet| ui::settings_page(c, sheet, &half));
+        let page = draw(ui::settings_height(true), none, &|c, sheet| ui::settings_page(c, sheet, &half));
         all.push(("settings-half".into(), page));
         let height = ui::buttons_page_height(s.settings);
         let carried = State { carried: Some((Kind::Night, (190.0, 118.0))), ..s };

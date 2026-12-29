@@ -10,6 +10,8 @@ cargo test --lib
 if ($LASTEXITCODE) { throw 'Tests failed' }
 # The exe would contain paths to library sources, and those contain the Windows user name. Replace it with ~.
 $hide = "target.x86_64-pc-windows-gnullvm.rustflags=['--remap-path-prefix=$env:USERPROFILE=~']"
+# Only these builds update themselves: a build of your own must not turn into somebody else's.
+$env:QUICKBAR_OFFICIAL = '1'
 cargo build --release --config $hide
 if ($LASTEXITCODE) { throw 'Build failed' }
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }

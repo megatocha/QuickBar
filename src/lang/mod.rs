@@ -7,6 +7,7 @@ mod en;
 mod ru;
 mod uk;
 
+pub use barkit::lang::fill;
 use std::ops::Deref;
 
 /// Order of the list in the settings: English first, then by native name.
@@ -25,13 +26,12 @@ impl Lang {
 
     /// Finds a language by its tag: `ru` and `ru-UA` are both Russian.
     pub fn find(tag: &str) -> Option<Self> {
-        let primary = |t: &str| t.split('-').next().unwrap_or_default().to_lowercase();
-        Self::all().find(|l| l.tag == primary(tag))
+        barkit::lang::find(&ALL.map(|text| text.tag), tag).map(Self)
     }
 
     /// The first language from the Windows list that the program speaks.
     pub fn system() -> Self {
-        barkit::shell::languages().iter().find_map(|tag| Self::find(tag)).unwrap_or(Self::ENGLISH)
+        barkit::lang::preferred(&ALL.map(|text| text.tag)).map_or(Self::ENGLISH, Self)
     }
 }
 
@@ -150,6 +150,7 @@ texts! {
     keys,
     tray,
     autostart,
+    auto_update,
     language,
     same_as_windows,
     quit,
@@ -158,11 +159,6 @@ texts! {
     needs_windows_11_text,
     failed,
     failed_text,
-}
-
-/// Puts values into the places marked with names in braces.
-pub fn fill<const N: usize>(text: &str, values: [(&str, &str); N]) -> String {
-    values.iter().fold(text.into(), |text, (name, value)| text.replace(&format!("{{{name}}}"), value))
 }
 
 impl Text {

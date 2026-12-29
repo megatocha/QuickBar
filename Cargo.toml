@@ -1,6 +1,6 @@
 [package]
 name = "quickbar"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Fast quick settings for the Windows 11 taskbar: sound, brightness, Bluetooth, media and the buttons you choose"
 license = "MIT"
@@ -28,11 +28,8 @@ features = [
     "Media_Control",
     "Networking_Connectivity",
     "Storage_Streams",
-    "Win32_Devices_Bluetooth",
-    "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",
     "Win32_Devices_FunctionDiscovery",
-    "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",

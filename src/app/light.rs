@@ -108,6 +108,7 @@ impl App {
                 return self.set_timer(TIMER_SCHEDULE, wait(left as f32 / 60.0));
             }
             self.lights.by_hand = None;
+            self.restart_soon();
         }
         let clock = shell::clock();
         self.lights.monitors.glide(self.store.settings.curve.at(clock), SCHEDULE_MS);
@@ -126,6 +127,10 @@ impl App {
             self.lights.by_hand = Some(ByHand { until: shell::now() + left as f64 * 60.0, minute });
             self.tick();
         }
+    }
+
+    pub(super) fn by_hand(&self) -> bool {
+        self.lights.by_hand.is_some()
     }
 
     /// The schedule takes over at once.

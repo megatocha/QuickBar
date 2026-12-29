@@ -3,17 +3,15 @@
 //! Windows has no public "connect" for a paired device. For everything that plays sound there is a documented
 //! request to the audio driver, the same one the Windows settings use. Mice, keyboards and gamepads connect by themselves.
 
+use barkit::bluetooth::{battery, records};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 use windows::Devices::Radios::{Radio, RadioKind, RadioState};
-use windows::Win32::Devices::Bluetooth::*;
-use windows::Win32::Devices::DeviceAndDriverInstallation::*;
-use windows::Win32::Devices::Properties::{DEVPROP_TYPE_BYTE, DEVPROPTYPE};
-use windows::Win32::Foundation::{DEVPROPKEY, ERROR_MORE_DATA};
+use windows::Win32::Foundation::ERROR_MORE_DATA;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Media::KernelStreaming::*;
 use windows::Win32::System::Com::*;
-use windows::core::{GUID, HSTRING, PCWSTR, Result, w};
+use windows::core::{HSTRING, Result};
 
 /// How long headphones may take to connect.
 const PATIENCE: Duration = Duration::from_secs(12);
@@ -182,73 +180,16 @@ fn radio() -> Option<Radio> {
 
 /// Paired devices, connected ones first.
 fn devices() -> Vec<Device> {
-    let search = BLUETOOTH_DEVICE_SEARCH_PARAMS {
-        dwSize: size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() as u32,
-        fReturnAuthenticated: true.into(),
-        fReturnRemembered: true.into(),
-        fReturnConnected: true.into(),
-        ..Default::default()
-    };
-    let new = || BLUETOOTH_DEVICE_INFO { dwSize: size_of::<BLUETOOTH_DEVICE_INFO>() as u32, ..Default::default() };
-    let (mut all, mut info) = (Vec::new(), new());
-    unsafe {
-        let Ok(find) = BluetoothFindFirstDevice(&search, &mut info) else { return all };
-        loop {
-            let address = info.Address.Anonymous.ullLong;
-            let end = info.szName.iter().position(|c| *c == 0).unwrap_or(info.szName.len());
-            let name = String::from_utf16_lossy(&info.szName[..end]).trim().to_owned();
-            if !name.is_empty() {
-                let on = info.fConnected.as_bool();
-                all.push(Device {
-                    address,
-                    name,
-                    kind: Kind::of(info.ulClassofDevice),
-                    link: if on { Link::On } else { Link::Off },
-                    battery: on.then(|| battery(address)).flatten(),
-                });
-            }
-            info = new();
-            if BluetoothFindNextDevice(find, &mut info).is_err() {
-                break;
-            }
-        }
-        let _ = BluetoothFindDeviceClose(find);
-    }
+    let known = barkit::bluetooth::devices(true).into_iter().map(|d| Device {
+        address: d.address,
+        name: d.name.trim().to_owned(),
+        kind: Kind::of(d.class),
+        link: if d.connected { Link::On } else { Link::Off },
+        battery: d.connected.then(|| records(d.address).find_map(|record| battery(&record))).flatten(),
+    });
+    let mut all: Vec<_> = known.filter(|d| !d.name.is_empty()).collect();
     all.sort_by_key(|d| (d.link == Link::Off, d.name.to_lowercase()));
     all
-}
-
-/// The property that the Windows settings take the percentage from.
-const BATTERY: DEVPROPKEY = DEVPROPKEY { fmtid: GUID::from_u128(0x104ea319_6ee2_4701_bd47_8ddbf425bbe5), pid: 2 };
-
-fn battery(address: u64) -> Option<u8> {
-    let address = format!("{address:012X}");
-    let mut own =
-        [w!("BTHENUM"), w!("BTHLE")].into_iter().flat_map(nodes).filter(|id| id.to_uppercase().contains(&address));
-    own.find_map(|id| unsafe {
-        let mut node = 0;
-        if CM_Locate_DevNodeW(&mut node, &HSTRING::from(id), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS {
-            return None;
-        }
-        let (mut kind, mut value, mut size) = (DEVPROPTYPE::default(), 0u8, 1u32);
-        let read = CM_Get_DevNode_PropertyW(node, &BATTERY, &mut kind, Some(&mut value), &mut size, 0);
-        (read == CR_SUCCESS && kind == DEVPROP_TYPE_BYTE && (1..=100).contains(&value)).then_some(value)
-    })
-}
-
-fn nodes(enumerator: PCWSTR) -> Vec<String> {
-    unsafe {
-        let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
-        let mut size = 0;
-        if CM_Get_Device_ID_List_SizeW(&mut size, enumerator, flags) != CR_SUCCESS {
-            return Vec::new();
-        }
-        let mut all = vec![0u16; size as usize];
-        if CM_Get_Device_ID_ListW(enumerator, &mut all, flags) != CR_SUCCESS {
-            return Vec::new();
-        }
-        all.split(|&c| c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy).collect()
-    }
 }
 
 /// Asks every audio driver of the device: music and calls have one each.

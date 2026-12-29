@@ -1,7 +1,7 @@
 # QuickBar for coding agents
 
 Quick settings in place of the ones of Windows 11, and the brightness of every monitor. Rust 2024 and the Windows API, one exe, no installer.
-What it shares with BudsBar lives in [barkit](https://github.com/megatocha/barkit): the canvas, the themes, the taskbar, the animations.
+What it shares with BudsBar lives in [barkit](https://github.com/megatocha/barkit): the canvas, the themes, the taskbar, the animations, updates, Bluetooth devices, the only instance, the settings file. What both programs need goes there and not into both.
 It is taken from GitHub: after a change there push it and run `cargo update barkit barkit-res`.
 The brightness was a program of its own, TwinkleBar. Its history up to the merge is in that repository, and so is the widget it had.
 
@@ -37,10 +37,11 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 | `src/keys.rs` | Catches Win+A |
 | `src/tray.rs` | Finds the network and sound icons on the taskbar |
 | `src/audio.rs`, `src/exe.rs` | Volumes, devices, programs with their names, icons and windows |
-| `src/bluetooth.rs`, `src/radio.rs` | The adapter, paired devices, connecting; events of the adapter |
+| `src/bluetooth.rs` | The adapter, paired devices, connecting |
 | `src/media.rs` | What plays now and what the other players have, the cover and the blurred background |
 | `src/network.rs` | What the computer is connected to |
 | `src/switches.rs` | Do not disturb, night light, theme, sleep |
+| `src/lib.rs` | `PROGRAM`: where updates come from. Only builds of `build.ps1` update themselves |
 | `src/settings.rs` | `%APPDATA%\QuickBar\QuickBar.ini` |
 | `src/lang/` | Texts, one file per language |
 
@@ -49,6 +50,8 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 - **Stay light.** The exe is under 1 MB, no processor time while nothing changes. No new dependencies, no timers that poll, no redrawing of what hasn't changed. Changes in Windows are followed only while the window is open.
 - **The interface never waits.** Every source is a thread that takes commands and posts `WM_NEWS`. The window opens with what was known before, shows a click at once and corrects itself when the answer comes.
 - **Only the brightness is written to monitors**: codes 0x10, 0x13 and 0x6B. Another code may break the settings of somebody's monitor.
+- **The only requests to the network are updates**, in `update` of barkit, and with updates turned off there are none. Both READMEs promise that.
+- **An update must not be noticed.** The program restarts by itself only when nothing that lives in its memory is lost, see `try_restart`.
 - **The hook does nothing but look at the key.** While it thinks, the whole system waits.
 - **Nothing opens over a full screen.** A test that opens the window or presses keys first checks that no game or film is in front.
 - **Texts live only in `src/lang`.** A new line goes into every language file, and `every_language_fits` checks that they fit. The tone is formal and neutral.
@@ -57,7 +60,7 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 - No device names with people's names, Bluetooth addresses or paths with a user name in tests and pictures.
 - Comments explain why, not what. English, short sentences. No `unwrap` on anything that comes from outside.
 - A commit starts with a verb: `Add`, `Fix`, `Draw`.
-- Versions are `major.minor.patch`: fixes change the last number, new features the middle one, the first one only with the owner's consent. Tags and releases only when the owner asks. For a release: the version in `Cargo.toml`, the pictures, `./build.ps1`, a commit, the tag `v0.1.0`, `gh release create` with `dist/QuickBar.exe` and its SHA-256.
+- Versions are `major.minor.patch`: fixes change the last number, new features the middle one, the first one only with the owner's consent. Tags and releases only when the owner asks. For a release: the version in `Cargo.toml`, the pictures, `./build.ps1`, a commit, the tag `v0.1.0`, `gh release create` with `dist/QuickBar.exe` and its SHA-256. The file is always called `QuickBar.exe`, and it must answer `--version` with the exit code 0: installed programs look for that name and start the new exe this way before they take it.
 
 ## What nobody has checked yet
 

@@ -64,6 +64,7 @@ pub static TEXT: Text = Text {
     keys: "Открывать по Win+A",
     tray: "Открывать значками у часов",
     autostart: "Запускать вместе с Windows",
+    auto_update: "Обновлять автоматически",
     language: "Язык",
     same_as_windows: "Как в Windows",
     quit: "Закрыть QuickBar",

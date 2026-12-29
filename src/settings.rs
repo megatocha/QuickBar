@@ -2,8 +2,9 @@
 
 use crate::lang::Lang;
 use crate::schedule::Curve;
+use barkit::files;
 use std::fmt::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// The round buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +63,8 @@ pub struct Settings {
     /// What opens the window.
     pub keys: bool,
     pub tray: bool,
+    /// Newer versions install themselves.
+    pub update: bool,
     /// Sliders of the brightness in the window.
     pub light: bool,
     /// The brightness in place of the network icon.
@@ -85,6 +88,7 @@ impl Default for Settings {
             fine: false,
             keys: true,
             tray: true,
+            update: true,
             light: true,
             sun: true,
             together: false,
@@ -139,8 +143,7 @@ pub struct Store {
 
 impl Store {
     pub fn open() -> Self {
-        let home = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default();
-        Self::at(home.join("QuickBar").join("QuickBar.ini"))
+        Self::at(files::home("QuickBar").join("QuickBar.ini"))
     }
 
     pub fn at(path: PathBuf) -> Self {
@@ -161,13 +164,8 @@ impl Store {
         }
     }
 
-    /// Through a file next to it: a power cut in the middle leaves the old one whole.
     pub fn save(&self) -> bool {
-        let new = self.path.with_extension("new");
-        let folder = self.path.parent().unwrap_or(Path::new("."));
-        std::fs::create_dir_all(folder).is_ok()
-            && std::fs::write(&new, self.serialize()).is_ok()
-            && std::fs::rename(&new, &self.path).is_ok()
+        files::write(&self.path, &self.serialize())
     }
 
     fn serialize(&self) -> String {
@@ -186,6 +184,7 @@ impl Store {
         line("fine", yes(s.fine));
         line("win_a", yes(s.keys));
         line("tray", yes(s.tray));
+        line("update", yes(s.update));
         line("brightness", yes(s.light));
         line("sun", yes(s.sun));
         line("together", yes(s.together));
@@ -243,6 +242,7 @@ fn parse(text: &str) -> (Settings, Vec<Memory>) {
             "fine" => s.fine = yes(s.fine),
             "win_a" => s.keys = yes(s.keys),
             "tray" => s.tray = yes(s.tray),
+            "update" => s.update = yes(s.update),
             "brightness" => s.light = yes(s.light),
             "sun" => s.sun = yes(s.sun),
             "together" => s.together = yes(s.together),
@@ -276,6 +276,7 @@ mod tests {
             fine: true,
             keys: false,
             tray: false,
+            update: false,
             light: false,
             sun: false,
             together: true,

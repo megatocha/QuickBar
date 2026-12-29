@@ -4,6 +4,7 @@ mod light;
 
 pub use light::*;
 
+use crate::PROGRAM;
 use crate::audio::{self, Form, Sound};
 use crate::bluetooth::{Bluetooth, Kind as DeviceKind, Link};
 use crate::icons;
@@ -17,8 +18,6 @@ use barkit::theme::Theme;
 use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
-
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub const WIDTH: f32 = 360.0;
 /// Between the edge of the window and the cards.
@@ -191,6 +190,7 @@ pub enum Action {
     Keys,
     Tray,
     Autostart,
+    AutoUpdate,
     // The brightness.
     LightSlider,
     Together,
@@ -204,6 +204,8 @@ pub enum Action {
     Point(usize),
     /// None follows Windows.
     Language(Option<Lang>),
+    /// The page with all versions of the program.
+    OpenReleases,
     Quit,
 }
 
@@ -333,6 +335,7 @@ pub enum Flag {
     Keys,
     Tray,
     Autostart,
+    Update,
     Light,
     Together,
     Sun,
@@ -350,7 +353,7 @@ pub enum Flag {
 }
 
 impl Flag {
-    pub const COUNT: usize = Kind::ALL.len() + 20;
+    pub const COUNT: usize = Kind::ALL.len() + 21;
 
     pub fn index(self) -> usize {
         let after = |i| Kind::ALL.len() + i;
@@ -376,6 +379,7 @@ impl Flag {
             Self::Repeat => after(17),
             Self::RepeatOne => after(18),
             Self::Fine => after(19),
+            Self::Update => after(20),
         }
     }
 }
@@ -404,6 +408,10 @@ pub struct State<'a> {
     pub change: Option<Change<'a>>,
     /// Seconds.
     pub position: f64,
+    /// This exe can update itself.
+    pub updates: bool,
+    /// A newer version that could not be installed by itself.
+    pub newer: Option<&'a str>,
     pub network: &'a Network,
     pub bluetooth: &'a Bluetooth,
     /// Levels that the sliders show on their way to the real ones.
@@ -1777,25 +1785,46 @@ pub fn devices_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
 
 // ---------------------------------------------------------------- settings
 
-pub const SETTINGS_HEIGHT: f32 = HEADER + 11.0 * STEP + 8.0 + FOOTER;
+/// The rows and the air under them.
+fn settings_content(updates: bool) -> f32 {
+    (11 + updates as usize) as f32 * STEP + 8.0
+}
+
+/// `updates` is whether this exe can update itself.
+pub fn settings_height(updates: bool) -> f32 {
+    HEADER + settings_content(updates) + FOOTER
+}
 
 pub fn settings_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
     let (t, lang) = (sheet.theme, sheet.lang);
     let mut p = Page::new(c, sheet);
     let title = p.header(lang.settings);
-    p.c.text(VERSION, CAPTION, title + 10.0, HEADER / 2.0 + 1.0, Align::Left, t.muted);
+    let (version, ink) = match s.newer {
+        Some(newer) => (format!("{} → {newer}", PROGRAM.version), t.accent),
+        None => (PROGRAM.version.into(), t.muted),
+    };
+    let (x, y) = (title + 10.0, HEADER / 2.0 + 1.0);
+    let width = p.c.measure(&version, CAPTION).ceil();
+    p.button(Rect::new(x - 6.0, y - 12.0, width + 12.0, 24.0), 6.0, Action::OpenReleases);
+    p.c.text(&version, CAPTION, x, y, Align::Left, ink);
     p.icon_button(glyph::LANGUAGE, (RIGHT - 7.0, HEADER / 2.0), Action::OpenLanguages, t.text);
+    p.scrolled(p.height - FOOTER, settings_content(s.updates), |p, top| settings_rows(p, s, top));
+    p.footer_link(lang.quit, Action::Quit);
+    p.hits
+}
 
-    let row = |i: usize| HEADER + (i as f32 + 0.5) * STEP;
+fn settings_rows(p: &mut Page, s: &State, top: f32) {
+    let (t, lang) = (p.t, p.lang);
+    let row = |i: usize| top + (i as f32 + 0.5) * STEP;
     let whole = |y: f32| Rect::new(PAD, y - STEP / 2.0, INNER, STEP);
     let name = |p: &mut Page, i: usize, text: &str| p.c.text(text, BODY, MARGIN, row(i), Align::Left, t.text);
 
     for (i, text, action) in [(0, lang.buttons, Action::OpenButtons), (1, lang.brightness, Action::OpenLight)] {
         p.button(whole(row(i)), 12.0, action);
-        name(&mut p, i, text);
+        name(p, i, text);
         p.c.text(glyph::NEXT, Font::icon(12.0), RIGHT - 6.0, row(i), Align::Center, t.muted);
     }
-    for (i, text, flag, action) in [
+    let toggles = [
         (2, lang.captions, Flag::Captions, Action::Captions),
         (3, lang.player, Flag::Player, Action::Player),
         (4, lang.microphone_slider, Flag::Microphone, Action::Microphone),
@@ -1803,22 +1832,21 @@ pub fn settings_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
         (8, lang.keys, Flag::Keys, Action::Keys),
         (9, lang.tray, Flag::Tray, Action::Tray),
         (10, lang.autostart, Flag::Autostart, Action::Autostart),
-    ] {
-        name(&mut p, i, text);
+        (11, lang.auto_update, Flag::Update, Action::AutoUpdate),
+    ];
+    for (i, text, flag, action) in toggles.into_iter().take(if s.updates { 8 } else { 7 }) {
+        name(p, i, text);
         p.toggle(whole(row(i)), row(i), s.on(flag), action);
     }
-    name(&mut p, 5, lang.slider_color);
+    name(p, 5, lang.slider_color);
     let colors = [(lang.neutral, Action::Accent(false)), (lang.accent, Action::Accent(true))];
     p.segments(row(5), colors, s.on(Flag::Accent));
-    name(&mut p, 7, lang.wheel_step);
+    name(p, 7, lang.wheel_step);
     let step = s.settings.step;
     let dim = |more: bool| if more { t.text } else { t.faint };
     p.icon_button(glyph::MINUS, (RIGHT - 82.0, row(7)), Action::SmallerStep, dim(step > STEPS[0]));
     p.c.text(&lang.percentage(step as f32), SMALL, RIGHT - 45.0, row(7), Align::Center, t.text);
     p.icon_button(glyph::PLUS, (RIGHT - 8.0, row(7)), Action::LargerStep, dim(step < STEPS[STEPS.len() - 1]));
-
-    p.footer_link(lang.quit, Action::Quit);
-    p.hits
 }
 
 // The page where the round buttons are chosen.
@@ -1969,7 +1997,9 @@ mod tests {
         seen.extend([Flag::Bluetooth, Flag::Network, Flag::Muted, Flag::Playing, Flag::Player].map(Flag::index));
         seen.extend([Flag::Light, Flag::Together, Flag::Sun, Flag::Louder, Flag::Loudest].map(Flag::index));
         seen.extend([Flag::Accent, Flag::Shuffle, Flag::Repeat, Flag::RepeatOne, Flag::Fine].map(Flag::index));
-        seen.extend([Flag::Microphone, Flag::Captions, Flag::Keys, Flag::Tray, Flag::Autostart].map(Flag::index));
+        seen.extend(
+            [Flag::Microphone, Flag::Captions, Flag::Keys, Flag::Tray, Flag::Autostart, Flag::Update].map(Flag::index),
+        );
         seen.sort();
         assert_eq!(seen, (0..Flag::COUNT).collect::<Vec<_>>());
     }
@@ -2089,9 +2119,9 @@ mod tests {
                 .for_each(|text| check(text, CAPTION, tile));
             [lang.buttons_hint, lang.buttons_more].iter().for_each(|text| check(text, CAPTION, whole));
             [lang.sound_settings, lang.add_device, lang.quit].iter().for_each(|text| check(text, SMALL, whole));
-            let toggles =
-                [lang.captions, lang.player, lang.microphone_slider, lang.fine, lang.keys, lang.tray, lang.autostart];
-            toggles.iter().for_each(|text| check(text, BODY, whole - 52.0));
+            let toggles = [lang.captions, lang.player, lang.microphone_slider, lang.fine];
+            let start = [lang.keys, lang.tray, lang.autostart, lang.auto_update];
+            toggles.iter().chain(&start).for_each(|text| check(text, BODY, whole - 52.0));
             check(lang.wheel_step, BODY, whole - 108.0);
             let colors = segment(&gfx, lang.neutral) + segment(&gfx, lang.accent);
             check(lang.slider_color, BODY, whole - colors - 14.0);

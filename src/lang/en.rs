@@ -64,6 +64,7 @@ pub static TEXT: Text = Text {
     keys: "Open with Win+A",
     tray: "Open from the taskbar icons",
     autostart: "Start with Windows",
+    auto_update: "Update automatically",
     language: "Language",
     same_as_windows: "Same as Windows",
     quit: "Close QuickBar",
