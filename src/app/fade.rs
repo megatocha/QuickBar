@@ -90,6 +90,13 @@ impl App {
             Charge::HandUntil(minute) => 2 + minute,
         }
         .hash(&mut h);
+        if let Some(t) = &self.track {
+            (t.length.is_some(), t.shuffle.is_some(), t.repeat.is_some(), t.moves()).hash(&mut h);
+            (t.previous, t.next, t.paced, t.speed.map(f64::to_bits)).hash(&mut h);
+            for o in &t.others {
+                (&o.program.id, &o.title, &o.artist, o.playing).hash(&mut h);
+            }
+        }
         let s = &self.store.settings;
         (s.way as u8).hash(&mut h);
         let point = |a: &Option<Action>| matches!(a, Some(Action::Point(_)));

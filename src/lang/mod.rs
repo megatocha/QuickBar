@@ -135,7 +135,12 @@ texts! {
     buttons_hint,
     buttons_more,
     captions,
+    /// Also the title of its page.
     player,
+    /// {app} is the program that plays.
+    open_program,
+    /// Other programs that have something to play.
+    other_players,
     microphone_slider,
     slider_color,
     neutral,

@@ -6,10 +6,10 @@ Quick settings for Windows 11 that open in place of the ones of Windows, from Wi
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/windows-en-dark.png">
-  <img src="docs/windows-en-light.png" alt="The window, the page with the sound and the schedule of the brightness">
+  <img src="docs/windows-en-light.png" alt="The window, the player, the page with the sound and the schedule of the brightness">
 </picture>
 
-- **Player.** Cover, track, buttons and a line to seek. If several programs play, a button switches between them. A click on the cover opens the program.
+- **Player.** Lies on the blurred cover: track, artist, album, a line to seek, shuffle and repeat. Films and long recordings get jumps by 10 and 30 seconds instead. A click opens a page with a large cover, the genre, the speed, the volume of the program and the other players, which can be started and stopped from there. The link at the bottom brings the window of the program to the front. Only buttons that the program supports are shown.
 - **Internet and Bluetooth.** The circle switches, the rest of the tile opens a list. Bluetooth shows the charge of the headphones, and a click in the list connects and disconnects them.
 - **Round buttons.** Nine to choose from: do not disturb, night light, microphone, screenshot, dark theme, keep awake, project, screen off, the schedule of the brightness. They are dragged to reorder, their names can be hidden.
 - **Sound.** The name of the device at the bottom opens the outputs, the inputs and the volume of every program on one page.

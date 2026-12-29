@@ -1,15 +1,83 @@
 //! What a program calls itself and what its icon looks like.
 
-use crate::audio::file_name;
+use crate::audio::{file_name, path_of};
 use barkit::gfx::Image;
 use std::ffi::c_void;
+use windows::Win32::Foundation::{HWND, LPARAM, SIZE};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
-use windows::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DestroyIcon, DrawIconEx, HICON, PrivateExtractIconsW};
-use windows::core::{HSTRING, w};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, HSTRING, w};
 
 pub fn look(path: &str, size: i32) -> (String, Option<Image>) {
     (description(path).filter(|name| !name.is_empty()).unwrap_or_else(|| file_name(path)), icon(path, size))
+}
+
+/// What opens a program the way the Start menu does it.
+pub fn link(id: &str) -> HSTRING {
+    HSTRING::from(format!(r"shell:AppsFolder\{id}"))
+}
+
+/// The name and the icon of a program from the Start menu, by its identifier.
+pub fn listed(id: &str, size: i32) -> Option<(String, Option<Image>)> {
+    unsafe {
+        let item: IShellItem2 = SHCreateItemFromParsingName(&link(id), None).ok()?;
+        let text = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?;
+        let name = text.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(text.0 as _));
+        Some((name, picture(&item, size)))
+    }
+}
+
+unsafe fn picture(item: &IShellItem2, size: i32) -> Option<Image> {
+    if size <= 0 {
+        return None;
+    }
+    unsafe {
+        let factory: IShellItemImageFactory = windows::core::Interface::cast(item).ok()?;
+        let bitmap = factory.GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY).ok()?;
+        let mut pixels = vec![[0u8; 4]; (size * size) as usize];
+        let mut info = header(size);
+        let dc = CreateCompatibleDC(None);
+        let to = Some(pixels.as_mut_ptr() as *mut c_void);
+        let lines = GetDIBits(dc, bitmap, 0, size as u32, to, &mut info, DIB_RGB_COLORS);
+        let _ = DeleteDC(dc);
+        let _ = DeleteObject(bitmap.into());
+        (lines == size).then_some(Image { width: size as usize, height: size as usize, pixels })
+    }
+}
+
+/// The window of a program that is already running: the one that tells about `title`, or else the last one used.
+/// A browser may have many windows.
+pub fn window(path: &str, title: &str) -> Option<HWND> {
+    let mut all: Vec<(HWND, String)> = Vec::new();
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM(&raw mut all as _)) };
+    all.retain(|(window, _)| {
+        let mut process = 0;
+        unsafe { GetWindowThreadProcessId(*window, Some(&mut process)) };
+        path_of(process).is_some_and(|p| p.eq_ignore_ascii_case(path))
+    });
+    let told = all.iter().position(|(_, name)| !title.is_empty() && name.contains(title));
+    all.get(told.unwrap_or(0)).map(|(window, _)| *window)
+}
+
+/// Windows that a person can switch to, from the top one down.
+unsafe extern "system" fn collect(window: HWND, all: LPARAM) -> BOOL {
+    unsafe {
+        let (mut name, mut cloaked) = ([0u16; 512], 0u32);
+        let length = GetWindowTextW(window, &mut name) as usize;
+        let _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, &raw mut cloaked as _, 4);
+        let owned = GetWindow(window, GW_OWNER).is_ok_and(|owner| !owner.is_invalid());
+        let tool = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0;
+        if IsWindowVisible(window).as_bool() && length > 0 && cloaked == 0 && !owned && !tool {
+            let all = &mut *(all.0 as *mut Vec<(HWND, String)>);
+            all.push((window, String::from_utf16_lossy(&name[..length])));
+        }
+    }
+    BOOL(1)
 }
 
 fn description(path: &str) -> Option<String> {
@@ -54,19 +122,24 @@ fn icon(path: &str, size: i32) -> Option<Image> {
     }
 }
 
+/// 32 bits per pixel, rows from the top down.
+fn header(size: i32) -> BITMAPINFO {
+    BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size,
+            biHeight: -size,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 unsafe fn draw(icon: HICON, size: i32) -> Option<Image> {
     unsafe {
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: size,
-                biHeight: -size,
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        let info = header(size);
         let mut bits = std::ptr::null_mut::<c_void>();
         let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
         let dc = CreateCompatibleDC(None);
@@ -85,5 +158,24 @@ unsafe fn draw(icon: HICON, size: i32) -> Option<Image> {
             pixels.iter_mut().filter(|p| **p != [0; 4]).for_each(|p| p[3] = 255);
         }
         Some(Image { width: size as usize, height: size as usize, pixels })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Looks for the windows that are open now, touches none of them.
+    #[test]
+    #[ignore = "asks the real windows"]
+    fn live() {
+        let mut all: Vec<(HWND, String)> = Vec::new();
+        let _ = unsafe { EnumWindows(Some(collect), LPARAM(&raw mut all as _)) };
+        for (window, title) in &all {
+            let mut process = 0;
+            unsafe { GetWindowThreadProcessId(*window, Some(&mut process)) };
+            let Some(path) = path_of(process) else { continue };
+            println!("{}: found by title {}", file_name(&path), super::window(&path, title) == Some(*window));
+        }
     }
 }

@@ -442,7 +442,7 @@ fn text(from: PWSTR) -> String {
     }
 }
 
-fn path_of(process: u32) -> Option<String> {
+pub fn path_of(process: u32) -> Option<String> {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
         let (mut path, mut size) = ([0u16; 1024], 1024);

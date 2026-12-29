@@ -53,6 +53,8 @@ pub static TEXT: Text = Text {
     buttons_more: "Click to add",
     captions: "Button names",
     player: "Player",
+    open_program: "Open {app}",
+    other_players: "Other players",
     microphone_slider: "Microphone slider",
     slider_color: "Slider color",
     neutral: "Neutral",
