@@ -8,13 +8,14 @@ use crate::audio::{self, Form, Sound};
 use crate::bluetooth::{Bluetooth, Kind as DeviceKind, Link};
 use crate::icons;
 use crate::lang::{Lang, fill};
-use crate::media::Track;
+use crate::media::{Cover, Program, Sizes, Track};
 use crate::monitors::Monitor;
 use crate::network::{Network, Reach};
 use crate::settings::{Kind, STEPS, Settings};
 use barkit::gfx::{Align, Canvas, Color, Font, Gfx, Image, Rect};
 use barkit::theme::Theme;
 use std::borrow::Cow;
+use std::sync::Arc;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -32,8 +33,17 @@ const FOOTER: f32 = 46.0;
 const HEADER: f32 = 52.0;
 const STEP: f32 = 38.0;
 
-const PLAYER: f32 = 116.0;
-const COVER: f32 = 52.0;
+/// The card of the player: the cover with the names, the line with the position and the buttons.
+const SONG_TOP: f32 = 112.0;
+const TIMELINE: f32 = 26.0;
+const CONTROLS: f32 = 56.0;
+const COVER: f32 = 84.0;
+/// The same on the page of the player, where the names stand under the cover.
+const LARGE_COVER: f32 = 160.0;
+const DETAILS: f32 = 20.0;
+const MARK: f32 = 18.0;
+/// The button in the middle of the player.
+const PLAY: f32 = 44.0;
 const TILE: f32 = 62.0;
 const SLIDER: f32 = 44.0;
 const ROUND: f32 = 44.0;
@@ -55,6 +65,7 @@ pub const MOST: f32 = 800.0;
 
 const BODY: Font = Font::text(14.0);
 const TITLE: Font = Font::text(15.0).bold();
+const HEADLINE: Font = Font::text(16.0).bold();
 const SMALL: Font = Font::text(13.0);
 const CAPTION: Font = Font::small(12.0);
 const TINY: Font = Font::small(11.0);
@@ -75,7 +86,11 @@ mod glyph {
     pub const PLUS: &str = "\u{E710}";
     pub const CHECK: &str = "\u{E73E}";
     pub const LANGUAGE: &str = "\u{E774}";
-    pub const TURN: &str = "\u{E8AB}";
+    pub const SHUFFLE: &str = "\u{E8B1}";
+    pub const REPEAT: &str = "\u{E8EE}";
+    pub const REPEAT_ONE: &str = "\u{E8ED}";
+    pub const BACK_10: &str = "\u{ED3C}";
+    pub const FORWARD_30: &str = "\u{ED3D}";
     pub const PREVIOUS: &str = "\u{F8AC}";
     pub const PLAY: &str = "\u{F5B0}";
     pub const PAUSE: &str = "\u{F8AE}";
@@ -126,8 +141,15 @@ pub enum Action {
     Previous,
     Next,
     Seek,
-    /// Another program that plays.
-    Turn,
+    Shuffle,
+    Repeat,
+    /// By so many seconds.
+    Jump(i32),
+    Speed,
+    /// Another program that plays: shows it in place of this one, or only starts and stops it.
+    Choose(usize),
+    Toggle(usize),
+    /// The window of the program that plays.
     ShowPlayer,
     /// Turns Wi-Fi on and off, if there is one.
     Network,
@@ -139,6 +161,7 @@ pub enum Action {
     Button(Kind),
     SoundSettings,
     // Pages.
+    OpenPlayer,
     OpenSound,
     OpenDevices,
     OpenSettings,
@@ -236,10 +259,14 @@ pub enum Flag {
     Loudest,
     /// The sliders have the color of Windows.
     Accent,
+    Shuffle,
+    Repeat,
+    /// Only this track again and again.
+    RepeatOne,
 }
 
 impl Flag {
-    pub const COUNT: usize = Kind::ALL.len() + 16;
+    pub const COUNT: usize = Kind::ALL.len() + 19;
 
     pub fn index(self) -> usize {
         let after = |i| Kind::ALL.len() + i;
@@ -261,6 +288,9 @@ impl Flag {
             Self::Louder => after(13),
             Self::Loudest => after(14),
             Self::Accent => after(15),
+            Self::Shuffle => after(16),
+            Self::Repeat => after(17),
+            Self::RepeatOne => after(18),
         }
     }
 }
@@ -335,8 +365,6 @@ struct Page<'a> {
     glow: &'a [Glow],
     height: f32,
     scroll: f32,
-    /// How far the whole page is shifted.
-    sideways: f32,
     hits: Vec<Hit>,
 }
 
@@ -371,8 +399,7 @@ fn ink(t: &Theme, accent: f32) -> (Color, Color) {
 impl<'a> Page<'a> {
     fn new(c: &'a mut Canvas, sheet: Sheet<'a>) -> Self {
         let Sheet { theme: t, lang, pointer, glow, height, scroll } = sheet;
-        let sideways = c.shift;
-        Self { c, t, lang, pointer, glow, height, scroll, sideways, hits: Vec::new() }
+        Self { c, t, lang, pointer, glow, height, scroll, hits: Vec::new() }
     }
 
     /// How much an area is under the mouse and how much it is pressed.
@@ -414,6 +441,15 @@ impl<'a> Page<'a> {
         switch(self.c, icons, turned, GLYPH, (x, y), color);
     }
 
+    /// Draws a part of the page in other colors.
+    fn toned(&mut self, t: &Theme, draw: impl FnOnce(&mut Page)) {
+        let (lang, pointer, glow, height, scroll) = (self.lang, self.pointer, self.glow, self.height, self.scroll);
+        let mut p = Page { c: &mut *self.c, t, lang, pointer, glow, height, scroll, hits: Vec::new() };
+        draw(&mut p);
+        let hits = p.hits;
+        self.hits.extend(hits);
+    }
+
     fn card(&mut self, rect: Rect) {
         self.c.fill(rect, RADIUS, card(self.t));
         if contrast(self.t) {
@@ -434,9 +470,9 @@ impl<'a> Page<'a> {
         switch(self.c, icons, on, LARGE, (x, y), t.text.mix(t.on_accent, on));
     }
 
-    fn line(&mut self, text: &str, font: Font, (x, y): (f32, f32), room: f32, color: Color) {
+    fn line(&mut self, text: &str, font: Font, (x, y): (f32, f32), room: f32, color: Color) -> f32 {
         let text = shortened(self.c.gfx(), text, font, room);
-        self.c.text(&text, font, x, y, Align::Left, color);
+        self.c.text(&text, font, x, y, Align::Left, color)
     }
 
     fn header(&mut self, title: &str) -> f32 {
@@ -510,8 +546,7 @@ impl<'a> Page<'a> {
         let (t, lang, pointer, glow, height) = (self.t, self.lang, self.pointer, self.glow, self.height);
         let mut inner = Vec::new();
         self.c.clipped(area, |c| {
-            let sideways = c.shift;
-            let mut p = Page { c, t, lang, pointer, glow, height, scroll, sideways, hits: Vec::new() };
+            let mut p = Page { c, t, lang, pointer, glow, height, scroll, hits: Vec::new() };
             draw(&mut p, HEADER - scroll);
             inner = p.hits;
         });
@@ -654,10 +689,14 @@ fn along(x: f32, left: f32, width: f32, knob: f32) -> (f32, f32) {
 /// The level under the mouse and how far the mouse is behind the edge: negative on the left.
 pub fn level_at(action: Action, x: f32) -> (f32, f32) {
     match action {
-        Action::Seek => along(x, SEEK.0, SEEK.1, 0.0),
         Action::App(_) => along(x, PAD, INNER, APP),
         _ => along(x, PAD, INNER, SLIDER),
     }
+}
+
+/// Which part of the track is under the mouse, from 0 to 1. `line` is the area for clicks.
+pub fn seek_at(line: Rect, x: f32) -> f32 {
+    along(x, line.x + AROUND, line.w - 2.0 * AROUND, 0.0).0 / 100.0
 }
 
 /// Rubber: the farther it is pulled, the less it gives.
@@ -687,8 +726,8 @@ fn buttons_height(count: usize, captions: bool) -> f32 {
 /// What stands in the window, from the top down.
 fn blocks(s: &State) -> Vec<(Block, f32)> {
     let mut all = Vec::with_capacity(6);
-    if s.settings.player && s.track.is_some() {
-        all.push((Block::Player, PLAYER));
+    if let Some(track) = s.track.filter(|_| s.settings.player) {
+        all.push((Block::Player, player_height(track)));
     }
     all.push((Block::Tiles, TILE));
     if !s.settings.buttons.is_empty() {
@@ -732,7 +771,7 @@ pub fn main_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
     for (block, height) in blocks(s).into_iter().rev() {
         y -= height;
         match block {
-            Block::Player => player(&mut p, s, y),
+            Block::Player => player(&mut p, s, y, height),
             Block::Tiles => tiles(&mut p, s, y),
             Block::Buttons => buttons(&mut p, s, y, height),
             Block::Microphone => microphone(&mut p, s, y),
@@ -849,109 +888,379 @@ fn device_link(p: &mut Page, s: &State, y: f32) {
 
 // The player.
 
-/// Where the line with the position begins and how long it is.
-const SEEK: (f32, f32) = (PAD + 180.0, 98.0);
+/// How much larger than the line with the position the area for clicks is.
+const AROUND: f32 = 4.0;
 
-fn player(p: &mut Page, s: &State, y: f32) {
+fn player_height(track: &Track) -> f32 {
+    SONG_TOP + if track.length.is_some() { TIMELINE } else { 0.0 } + CONTROLS
+}
+
+/// The colors on a cover: white on its dark shade, whatever the theme is. Without a cover it is a card like others.
+fn tones(t: &Theme, track: &Track) -> Theme {
+    match &track.cover {
+        Some(cover) if !contrast(t) => {
+            let dark = Theme::new(true, None);
+            Theme { accent: dark.text, on_accent: cover.shade, sheet: cover.shade, ..dark }
+        }
+        _ => *t,
+    }
+}
+
+/// Somewhere between the colors of two tracks.
+fn between(a: &Theme, b: &Theme, done: f32) -> Theme {
+    let m = |f: fn(&Theme) -> Color| f(a).mix(f(b), done);
+    Theme {
+        text: m(|t| t.text),
+        muted: m(|t| t.muted),
+        faint: m(|t| t.faint),
+        hover: m(|t| t.hover),
+        pressed: m(|t| t.pressed),
+        accent: m(|t| t.accent),
+        on_accent: m(|t| t.on_accent),
+        sheet: m(|t| t.solid().sheet),
+        ..*b
+    }
+}
+
+/// A card with the blurred cover, and on it what `song` draws for a track and what `rest` draws once. When the track
+/// changes, the old one leaves to the left and the new one comes from the right.
+fn stage(p: &mut Page, s: &State, r: Rect, song: impl Fn(&mut Page, &Track), rest: impl FnOnce(&mut Page, &Track)) {
     let Some(track) = s.track else { return };
-    let t = p.t;
-    let r = Rect::new(PAD, y, INNER, PLAYER);
     let whole = p.c.opacity;
     let Change { before, done, same } = s.change.unwrap_or(Change { before: None, done: 1.0, same: true });
     if before.is_none() {
         // Nothing was here, so all of it comes at once.
         p.c.opacity *= done;
     }
+    let seen = p.c.opacity;
+    let t = *p.t;
     p.card(r);
-    let several = track.players > 1;
-    let middle = y + 14.0 + COVER / 2.0;
-    let room = r.w - COVER - 40.0 - if several { 34.0 } else { 0.0 };
-    let button = Rect::new(r.x + 8.0, y + 8.0, room + COVER + 24.0, COVER + 12.0);
-    p.button(button, 14.0, Action::ShowPlayer);
-    match before {
-        // The old one leaves to the left, the new one comes from the right.
-        Some(before) if !same => {
-            song(p, before, r, room, (1.0 - done, -SONG * done));
-            song(p, track, r, room, (done, SONG * (1.0 - done)));
+    let mut back = |cover: Option<&Arc<Cover>>, share: f32| {
+        if let Some(cover) = cover.filter(|_| !contrast(&t)) {
+            p.c.opacity = seen * share;
+            p.c.image(&cover.back, r, RADIUS);
+            p.c.opacity = seen;
         }
-        Some(before) => {
-            art(p, before, r, 1.0 - done);
-            art(p, track, r, done);
-            words(p, track, r, room);
-        }
-        None => song(p, track, r, room, (1.0, 0.0)),
-    }
-    if several {
-        p.icon_button(glyph::TURN, (r.x + r.w - 26.0, middle), Action::Turn, t.text);
-    }
-
-    let y = y + PLAYER - 26.0;
-    let from = match track.length {
-        Some(_) => r.x + 29.0,
-        // Without the line the buttons stand in the middle.
-        None => WIDTH / 2.0 - 40.0,
     };
-    let dim = |on: bool| if on { t.text } else { t.faint };
-    p.icon_button(glyph::PREVIOUS, (from, y), Action::Previous, dim(track.previous));
-    p.icon_switch([glyph::PLAY, glyph::PAUSE], s.on(Flag::Playing), (from + 40.0, y), Action::PlayPause, t.text);
-    p.icon_button(glyph::SKIP, (from + 80.0, y), Action::Next, dim(track.next));
-    if let Some(length) = track.length {
-        let (x, w) = SEEK;
-        let held = if s.held.action == Some(Action::Seek) { s.held.grip } else { 0.0 };
-        let thick = if track.seekable { 4.0 + 2.0 * p.lit(Action::Seek).0.max(held) } else { 4.0 };
-        let line = Rect::new(x, y - thick / 2.0, w, thick);
-        p.c.fill(line, thick / 2.0, t.faint);
-        let part = (s.position / length).clamp(0.0, 1.0) as f32;
-        p.c.fill(Rect { w: (w * part).max(thick), ..line }, thick / 2.0, t.text);
-        p.c.text(&minutes(s.position), TINY, x - 8.0, y, Align::Right, t.muted);
-        p.c.text(&minutes(length), TINY, x + w + 8.0, y, Align::Left, t.muted);
-        if track.seekable {
-            p.hits.push(Hit { rect: Rect::new(x - 4.0, y - 12.0, w + 8.0, 24.0), action: Action::Seek });
-            p.focus(line, thick / 2.0, Action::Seek);
-        }
+    let new = track.cover.as_ref();
+    if let Some(before) = before {
+        // Under a new cover the old one stays whole, or the card would shine through both.
+        back(before.cover.as_ref(), if new.is_some() { 1.0 } else { 1.0 - done });
+        back(new, done);
+    } else {
+        back(new, 1.0);
     }
+    let after = tones(&t, track);
+    let shift = p.c.shift;
+    let part = |p: &mut Page, track: &Track, tones: &Theme, share: f32, by: f32| {
+        (p.c.opacity, p.c.shift) = (seen * share, shift + by);
+        p.toned(tones, |p| song(p, track));
+        (p.c.opacity, p.c.shift) = (seen, shift);
+    };
+    match before {
+        Some(before) => {
+            let way = if same { 0.0 } else { SONG };
+            part(p, before, &tones(&t, before), 1.0 - done, -way * done);
+            part(p, track, &after, done, way * (1.0 - done));
+        }
+        None => part(p, track, &after, 1.0, 0.0),
+    }
+    let now = before.map_or(after, |b| between(&tones(&t, b), &after, done));
+    p.toned(&now, |p| rest(p, track));
     p.c.opacity = whole;
 }
 
-/// A track with some opacity and a shift to the side.
-fn song(p: &mut Page, track: &Track, r: Rect, room: f32, (seen, shift): (f32, f32)) {
-    let before = (p.c.opacity, p.c.shift);
-    (p.c.opacity, p.c.shift) = (before.0 * seen, before.1 + shift);
-    art(p, track, r, 1.0);
-    words(p, track, r, room);
-    (p.c.opacity, p.c.shift) = before;
+fn player(p: &mut Page, s: &State, y: f32, height: f32) {
+    let r = Rect::new(PAD, y, INNER, height);
+    let Some(track) = s.track else { return };
+    // The others stand in the corner, the rest of them are on the page.
+    let corner = track.others.len().min(3) as f32 * 30.0;
+    p.hits.push(Hit { rect: Rect { h: SONG_TOP - 4.0, ..r }, action: Action::OpenPlayer });
+    let song = |p: &mut Page, track: &Track| {
+        let place = Rect::new(p.c.snap(r.x + 14.0), p.c.snap(r.y + 14.0), COVER, COVER);
+        art(p, track.cover.as_ref().map(|c| &c.small), place, 12.0);
+        let x = place.x + COVER + 14.0;
+        let room = r.x + r.w - 14.0 - x;
+        let (artist, album) = (!track.artist.is_empty(), !track.album.is_empty());
+        let top = r.y + 14.0;
+        mark(p, &track.program, s, (x + MARK / 2.0, top + 11.0));
+        let wide = p.line(&track.program.name, CAPTION, (x + 25.0, top + 11.0), room - 41.0 - corner, p.t.muted);
+        p.c.text(glyph::NEXT, Font::icon(9.0), x + 25.0 + wide + 10.0, top + 11.5, Align::Center, p.t.muted);
+        // Fewer lines stand a bit apart from each other.
+        let lines = match (artist, album) {
+            (true, true) => [37.0, 57.0, 75.0],
+            (true, false) => [44.0, 66.0, 0.0],
+            (false, true) => [44.0, 0.0, 66.0],
+            _ => [52.0, 0.0, 0.0],
+        };
+        p.line(&track.title, HEADLINE, (x, top + lines[0]), room, p.t.text);
+        if artist {
+            p.line(&track.artist, SMALL, (x, top + lines[1]), room, p.t.muted.mix(p.t.text, 0.5));
+        }
+        if album {
+            p.line(&track.album, CAPTION, (x, top + lines[2]), room, p.t.muted);
+        }
+    };
+    stage(p, s, r, song, |p, track| {
+        let (hover, press) = p.lit(Action::OpenPlayer);
+        if hover > 0.0 {
+            let place = Rect::new(r.x + 6.0, r.y + 6.0, r.w - 12.0, COVER + 16.0).inflate(-GIVE * press);
+            p.c.fill(place, 16.0, p.t.hover.mix(p.t.pressed, press).fade(hover * 0.7));
+        }
+        p.focus(Rect::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, COVER + 12.0), 14.0, Action::OpenPlayer);
+        for (i, other) in track.others.iter().take(3).enumerate() {
+            let at = (r.x + r.w - 26.0 - 30.0 * i as f32, r.y + 25.0);
+            p.button(Rect::new(at.0 - 14.0, at.1 - 14.0, 28.0, 28.0), 14.0, Action::Choose(i));
+            mark(p, &other.program, s, at);
+        }
+        let mut y = r.y + SONG_TOP;
+        if let Some(length) = track.length {
+            timeline(p, s, track, length, y + 8.0);
+            y += TIMELINE;
+        }
+        controls(p, s, track, y + PLAY / 2.0 - 2.0, false);
+    });
 }
 
-/// The cover, and its color on the whole card.
-fn art(p: &mut Page, track: &Track, r: Rect, seen: f32) {
-    let t = p.t;
-    let before = (p.c.opacity, p.c.shift);
-    p.c.opacity *= seen;
-    let place = Rect::new(p.c.snap(r.x + 14.0), p.c.snap(r.y + 14.0), COVER, COVER);
-    if let Some(cover) = track.cover.as_ref().filter(|_| !contrast(t)) {
-        // The card itself stays where it is.
-        p.c.shift = p.sideways;
-        p.c.fill(r, RADIUS, cover.tint.fade(if t.dark { 0.30 } else { 0.22 }));
-        p.c.shift = before.1;
-    }
-    match &track.cover {
-        Some(cover) => p.c.image(&cover.image, place, 12.0),
+fn art(p: &mut Page, cover: Option<&Image>, place: Rect, radius: f32) {
+    match cover {
+        Some(cover) => p.c.image(cover, place, radius),
         None => {
-            p.c.fill(place, 12.0, off(t));
-            let (x, y) = (place.x + COVER / 2.0, place.y + COVER / 2.0);
-            p.c.text(glyph::MUSIC, Font::icon(22.0), x, y, Align::Center, t.muted);
+            p.c.fill(place, radius, off(p.t));
+            let (x, y) = (place.x + place.w / 2.0, place.y + place.h / 2.0);
+            p.c.text(glyph::MUSIC, Font::icon(place.h * 0.36), x, y, Align::Center, p.t.muted);
         }
     }
-    p.c.opacity = before.0;
 }
 
-fn words(p: &mut Page, track: &Track, r: Rect, room: f32) {
-    let (x, middle) = (r.x + 14.0 + COVER + 12.0, r.y + 14.0 + COVER / 2.0);
-    let artist = !track.artist.is_empty();
-    p.line(&track.title, BODY.bold(), (x, middle - if artist { 10.0 } else { 0.0 }), room, p.t.text);
-    if artist {
-        p.line(&track.artist, SMALL, (x, middle + 10.0), room, p.t.muted);
+/// The program in the mixer of Windows that belongs to a player.
+pub fn mixer(sound: &Sound, program: &Program) -> Option<usize> {
+    sound.apps.iter().position(|app| program.plays(app))
+}
+
+/// A small icon of a program.
+fn mark(p: &mut Page, program: &Program, s: &State, (x, y): (f32, f32)) {
+    // Those that are not in the Start menu may still have an icon in the mixer.
+    let other = || mixer(s.sound, program).and_then(|i| s.sound.apps[i].icon.as_ref());
+    match program.icon.as_ref().or_else(other) {
+        Some(image) => {
+            let size = image.width as f32 / p.c.scale;
+            let place = Rect::new(p.c.snap(x - size / 2.0), p.c.snap(y - size / 2.0), size, size);
+            p.c.image(image, place, 0.0);
+        }
+        None => drop(p.c.text(glyph::MUSIC, GLYPH, x, y, Align::Center, p.t.text)),
     }
+}
+
+/// The position: how much is over, the line and the whole length.
+fn timeline(p: &mut Page, s: &State, track: &Track, length: f64, y: f32) {
+    let t = p.t;
+    let whole = minutes(length);
+    // The line must not tremble while the seconds run, so there is always room for the widest digits.
+    let digits: String = whole.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+    let wide = p.c.measure(&digits, TINY).ceil() + 12.0;
+    let (from, to) = (PAD + 16.0, PAD + INNER - 16.0);
+    p.c.text(&minutes(s.position), TINY, from, y, Align::Left, t.muted);
+    p.c.text(&whole, TINY, to, y, Align::Right, t.muted);
+    let (x, w) = (from + wide, to - from - 2.0 * wide);
+    let held = if s.held.action == Some(Action::Seek) { s.held.grip } else { 0.0 };
+    let near = if track.seekable { p.lit(Action::Seek).0.max(held) } else { 0.0 };
+    let thick = 4.0 + 2.0 * near;
+    let line = Rect::new(x, y - thick / 2.0, w, thick);
+    let part = (s.position / length).clamp(0.0, 1.0) as f32;
+    p.c.fill(line, thick / 2.0, t.faint);
+    p.c.fill(Rect { w: (w * part).max(thick), ..line }, thick / 2.0, t.text);
+    if track.seekable {
+        // Something to take hold of.
+        let r = 7.0 * near;
+        p.c.fill(Rect::new(x + w * part - r, y - r, 2.0 * r, 2.0 * r), r, t.text);
+        let rect = Rect::new(x - AROUND, y - 12.0, w + 2.0 * AROUND, 24.0);
+        p.hits.push(Hit { rect, action: Action::Seek });
+        p.focus(line, thick / 2.0, Action::Seek);
+    }
+}
+
+/// What stands at the ends of the row in the window, where there is room only for one button on each side.
+fn ends(track: &Track) -> [Option<Action>; 2] {
+    let jump = |by| track.moves().then_some(Action::Jump(by));
+    // Nobody shuffles films and long recordings, and there is something to look for in them.
+    let long = track.video || track.length.is_some_and(|l| l >= 1200.0);
+    let pick = |has: bool, action, by| if has && !(long && track.moves()) { Some(action) } else { jump(by) };
+    [pick(track.shuffle.is_some(), Action::Shuffle, -10), pick(track.repeat.is_some(), Action::Repeat, 30)]
+}
+
+/// The buttons. A `wide` row has room for all of them.
+fn controls(p: &mut Page, s: &State, track: &Track, y: f32, wide: bool) {
+    let t = *p.t;
+    let middle = WIDTH / 2.0;
+    let place = Rect::new(middle - PLAY / 2.0, y - PLAY / 2.0, PLAY, PLAY);
+    let (hover, press) = p.lit(Action::PlayPause);
+    let (color, on_color) = ink(&t, 0.0);
+    p.c.fill(place.inflate(hover - (GIVE + 1.0) * press), PLAY / 2.0, color);
+    p.hits.push(Hit { rect: place, action: Action::PlayPause });
+    p.focus(place, PLAY / 2.0, Action::PlayPause);
+    let icons = [glyph::PLAY, glyph::PAUSE];
+    switch(p.c, icons, s.on(Flag::Playing), Font::icon(18.0), (middle, y), on_color);
+
+    let step = if wide { [50.0, 94.0, 136.0] } else { [56.0, 0.0, 128.0] };
+    for (icon, side, action, can) in
+        [(glyph::PREVIOUS, -1.0, Action::Previous, track.previous), (glyph::SKIP, 1.0, Action::Next, track.next)]
+    {
+        let at = (middle + side * step[0], y);
+        if can {
+            p.icon_button(icon, at, action, t.text);
+        } else {
+            p.c.text(icon, GLYPH, at.0, at.1, Align::Center, t.faint);
+        }
+    }
+    let mut extra = |action: Option<Action>, at: f32| match action {
+        Some(Action::Shuffle) => {
+            mode(p, [glyph::SHUFFLE; 2], (s.on(Flag::Shuffle), 0.0), (middle + at, y), Action::Shuffle);
+        }
+        Some(Action::Repeat) => {
+            let on = (s.on(Flag::Repeat), s.on(Flag::RepeatOne));
+            mode(p, [glyph::REPEAT, glyph::REPEAT_ONE], on, (middle + at, y), Action::Repeat);
+        }
+        Some(action @ Action::Jump(by)) => {
+            let icon = if by < 0 { glyph::BACK_10 } else { glyph::FORWARD_30 };
+            p.icon_button(icon, (middle + at, y), action, t.text);
+        }
+        _ => {}
+    };
+    if wide {
+        let jump = |by| track.moves().then_some(Action::Jump(by));
+        extra(track.shuffle.map(|_| Action::Shuffle), -step[2]);
+        extra(jump(-10), -step[1]);
+        extra(jump(30), step[1]);
+        extra(track.repeat.map(|_| Action::Repeat), step[2]);
+    } else {
+        let [left, right] = ends(track);
+        extra(left, -step[2]);
+        extra(right, step[2]);
+    }
+}
+
+/// A button that stays on: brighter and with a dot under it. `on` and `turned` from 0 to 1.
+fn mode(p: &mut Page, icons: [&str; 2], (on, turned): (f32, f32), at: (f32, f32), action: Action) {
+    let t = p.t;
+    p.icon_switch(icons, turned, at, action, t.muted.mix(t.text, on));
+    let r = 2.0 * on;
+    p.c.fill(Rect::new(at.0 - r, at.1 + 13.0 - r, 2.0 * r, 2.0 * r), r, t.text);
+}
+
+// ---------------------------------------------------------------- the page of the player
+
+/// The album, the place on it and the genre, in one line.
+fn details(track: &Track) -> String {
+    let number = track.number.map(|(number, count)| format!("{number}/{count}"));
+    let all = [Some(track.album.clone()), number, Some(track.genre.clone())];
+    all.into_iter().flatten().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
+fn stage_height(track: &Track) -> f32 {
+    let details = if details(track).is_empty() { 0.0 } else { DETAILS };
+    let artist = if track.artist.is_empty() { 0.0 } else { DETAILS };
+    let time = if track.length.is_some() { TIMELINE } else { 0.0 };
+    16.0 + LARGE_COVER + 48.0 + artist + details + time + CONTROLS + 4.0
+}
+
+/// The tallest the card with the cover may be.
+const TALLEST_STAGE: f32 = 16.0 + LARGE_COVER + 48.0 + 2.0 * DETAILS + TIMELINE + CONTROLS + 4.0;
+
+fn player_content(s: &State) -> f32 {
+    let Some(track) = s.track else { return 0.0 };
+    let volume = if mixer(s.sound, &track.program).is_some() { GAP + APP } else { 0.0 };
+    let others = if track.others.is_empty() { 0.0 } else { 6.0 + LABEL + track.others.len() as f32 * DEVICE };
+    stage_height(track) + volume + others + PAD
+}
+
+pub fn player_page_height(s: &State) -> f32 {
+    HEADER + player_content(s) + FOOTER
+}
+
+pub fn player_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
+    let lang = sheet.lang;
+    let mut p = Page::new(c, sheet);
+    p.header(lang.player);
+    let Some(track) = s.track else {
+        p.footer();
+        return p.hits;
+    };
+    let app = mixer(s.sound, &track.program);
+    p.scrolled(p.height - FOOTER, player_content(s), |p, top| {
+        let mut y = top + stage_height(track);
+        large(p, s, Rect::new(PAD, top, INNER, y - top));
+        if let Some(i) = app {
+            program(p, s, i, &s.sound.apps[i], y + GAP);
+            y += GAP + APP;
+        }
+        if track.others.is_empty() {
+            return;
+        }
+        y += 6.0;
+        p.c.text(lang.other_players, CAPTION, MARGIN, y + LABEL / 2.0 - 2.0, Align::Left, p.t.muted);
+        y += LABEL;
+        p.card(Rect::new(PAD, y, INNER, track.others.len() as f32 * DEVICE));
+        for (i, other) in track.others.iter().enumerate() {
+            let r = Rect::new(PAD, y + i as f32 * DEVICE, INNER, DEVICE);
+            let middle = r.y + DEVICE / 2.0;
+            p.button(r, RADIUS, Action::Choose(i));
+            p.c.fill(Rect::new(r.x + 11.0, middle - 18.0, 36.0, 36.0), 18.0, off(p.t));
+            mark(p, &other.program, s, (r.x + 29.0, middle));
+            let room = r.w - 58.0 - 52.0;
+            p.line(&other.title, BODY, (r.x + 58.0, middle - 9.0), room, p.t.text);
+            let who = [&other.program.name, &other.artist];
+            let who: Vec<_> = who.into_iter().filter(|w| !w.is_empty()).map(String::as_str).collect();
+            p.line(&who.join(" · "), CAPTION, (r.x + 58.0, middle + 10.0), room, p.t.muted);
+            let icon = if other.playing { glyph::PAUSE } else { glyph::PLAY };
+            p.icon_button(icon, (r.x + r.w - 27.0, middle), Action::Toggle(i), p.t.text);
+        }
+    });
+    if track.program.listed || app.is_some() {
+        let name = fill(lang.open_program, [("app", &track.program.name)]);
+        let name = shortened(p.c.gfx(), &name, SMALL, RIGHT - MARGIN).into_owned();
+        p.footer_link(&name, Action::ShowPlayer);
+    } else {
+        p.footer();
+    }
+    p.hits
+}
+
+/// The card with everything about the track.
+fn large(p: &mut Page, s: &State, r: Rect) {
+    let middle = r.x + r.w / 2.0;
+    let song = |p: &mut Page, track: &Track| {
+        let image = track.cover.as_ref().map(|c| &c.large);
+        let wide = image.map_or(LARGE_COVER, |i| i.width as f32 / p.c.scale);
+        let place = Rect::new(p.c.snap(middle - wide / 2.0), p.c.snap(r.y + 16.0), wide, LARGE_COVER);
+        art(p, image, place, 14.0);
+        let mut y = place.y + LARGE_COVER + 25.0;
+        let details = details(track);
+        let lines = [
+            (&track.title, HEADLINE, p.t.text, 22.0),
+            (&track.artist, BODY, p.t.muted.mix(p.t.text, 0.5), DETAILS),
+            (&details, CAPTION, p.t.muted, DETAILS),
+        ];
+        for (text, font, color, step) in lines.into_iter().filter(|line| !line.0.is_empty()) {
+            let text = shortened(p.c.gfx(), text, font, r.w - 32.0).into_owned();
+            p.c.text(&text, font, middle, y, Align::Center, color);
+            y += step;
+        }
+    };
+    stage(p, s, r, song, |p, track| {
+        if let Some(speed) = track.speed.filter(|_| track.paced) {
+            let text = format!("{}×", (speed * 100.0).round() / 100.0);
+            let place = Rect::new(r.x + r.w - 58.0, r.y + 12.0, 46.0, 26.0);
+            p.c.fill(place, 13.0, off(p.t));
+            p.button(place, 13.0, Action::Speed);
+            p.c.text(&text, CAPTION, place.x + place.w / 2.0, place.y + 13.0, Align::Center, p.t.text);
+        }
+        let y = r.y + r.h - CONTROLS - 4.0;
+        if let Some(length) = track.length {
+            timeline(p, s, track, length, y - TIMELINE + 8.0);
+        }
+        controls(p, s, track, y + PLAY / 2.0 - 2.0, true);
+    });
 }
 
 pub fn minutes(seconds: f64) -> String {
@@ -1137,9 +1446,12 @@ pub fn icon_pixels(scale: f32) -> i32 {
     (APP_ICON * scale).round() as i32
 }
 
-/// The size of a cover in pixels.
-pub fn cover_pixels(scale: f32) -> u32 {
-    (COVER * scale).round() as u32
+/// The sizes of the covers in pixels.
+pub fn cover_pixels(scale: f32) -> Sizes {
+    let size = |v: f32| (v * scale).round() as u32;
+    // The edges of a card may fall between pixels, so the picture under it is a bit larger.
+    let back = (size(INNER) + 2, size(TALLEST_STAGE) + 2);
+    Sizes { small: size(COVER), large: size(LARGE_COVER), back, icon: size(MARK) as i32 }
 }
 
 // ---------------------------------------------------------------- Bluetooth
@@ -1377,6 +1689,7 @@ pub fn languages_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::Repeat;
 
     #[test]
     fn slider_ends_are_ends() {
@@ -1392,7 +1705,7 @@ mod tests {
         let mut seen: Vec<_> = Kind::ALL.map(|k| Flag::Button(k).index()).to_vec();
         seen.extend([Flag::Bluetooth, Flag::Network, Flag::Muted, Flag::Playing, Flag::Player].map(Flag::index));
         seen.extend([Flag::Light, Flag::Together, Flag::Sun, Flag::Louder, Flag::Loudest].map(Flag::index));
-        seen.push(Flag::Accent.index());
+        seen.extend([Flag::Accent, Flag::Shuffle, Flag::Repeat, Flag::RepeatOne].map(Flag::index));
         seen.extend([Flag::Microphone, Flag::Captions, Flag::Keys, Flag::Tray, Flag::Autostart].map(Flag::index));
         seen.sort();
         assert_eq!(seen, (0..Flag::COUNT).collect::<Vec<_>>());
@@ -1423,6 +1736,26 @@ mod tests {
             assert_eq!(place_at(&s, place_of(i)), Some(i));
         }
         assert_eq!(place_at(&s, (5.0, 5.0)), None);
+    }
+
+    #[test]
+    fn the_player_has_only_buttons_that_work() {
+        let track = Track { length: Some(200.0), seekable: true, ..Track::default() };
+        assert_eq!(ends(&track), [Some(Action::Jump(-10)), Some(Action::Jump(30))]);
+        assert_eq!(ends(&Track { length: None, ..track.clone() }), [None, None]);
+        let music = Track { shuffle: Some(false), repeat: Some(Repeat::Off), ..track };
+        assert_eq!(ends(&music), [Some(Action::Shuffle), Some(Action::Repeat)]);
+        assert_eq!(ends(&Track { video: true, ..music }), [Some(Action::Jump(-10)), Some(Action::Jump(30))]);
+        let line = Rect::new(100.0 - AROUND, 0.0, 100.0 + 2.0 * AROUND, 24.0);
+        assert_eq!([90.0, 100.0, 150.0, 250.0].map(|x| seek_at(line, x)), [0.0, 0.0, 0.5, 1.0]);
+    }
+
+    #[test]
+    fn details_have_no_gaps() {
+        let track = Track { album: "Album".into(), number: Some((3, 12)), ..Track::default() };
+        assert_eq!(details(&track), "Album · 3/12");
+        assert_eq!(details(&Track { genre: "Rock".into(), ..Track::default() }), "Rock");
+        assert_eq!(details(&Track::default()), "");
     }
 
     #[test]
@@ -1465,6 +1798,8 @@ mod tests {
             check(lang.slider_color, BODY, whole - colors - 14.0);
             [lang.settings, lang.schedule, lang.brightness].iter().for_each(|text| check(text, TITLE, 200.0));
             check(lang.no_devices, SMALL, INNER - 24.0);
+            check(lang.other_players, CAPTION, whole);
+            check(&fill(lang.open_program, [("app", "Media Player")]), SMALL, whole);
         }
         assert!(wide.is_empty(), "{wide:#?}");
     }

@@ -10,7 +10,7 @@ use barkit::theme::Theme;
 use quickbar::audio::{App, Device as Output, Form, Sound, Volume};
 use quickbar::bluetooth::{Bluetooth, Device, Kind as DeviceKind, Link};
 use quickbar::lang::Lang;
-use quickbar::media::{Cover, Track};
+use quickbar::media::{Cover, Other, Program, Repeat, Track};
 use quickbar::monitors::Monitors;
 use quickbar::network::{Network, Reach};
 use quickbar::screens::{Dial, Screen};
@@ -25,8 +25,13 @@ use std::sync::Arc;
 
 const SCALE: f32 = 2.0;
 
+fn cover() -> Cover {
+    let sizes = ui::cover_pixels(SCALE);
+    Cover::new(hills(sizes.small), hills(sizes.large), sizes.back)
+}
+
 /// Something that looks like a cover: a sun over the hills.
-fn cover(size: u32) -> Cover {
+fn hills(size: u32) -> Image {
     let n = size as usize;
     let mix = |a: [f32; 3], b: [f32; 3], t: f32| std::array::from_fn::<f32, 3, _>(|i| a[i] + (b[i] - a[i]) * t);
     let mut pixels = Vec::with_capacity(n * n);
@@ -46,12 +51,11 @@ fn cover(size: u32) -> Cover {
             pixels.push([b, g, r, 255]);
         }
     }
-    Cover { image: Image { width: n, height: n, pixels }, tint: Color::hex(0xB4506E, 1.0) }
+    Image { width: n, height: n, pixels }
 }
 
 /// An icon of a program: a square with round corners.
-fn icon(gfx: &Gfx, color: u32) -> Option<Image> {
-    let size = ui::icon_pixels(SCALE);
+fn icon(gfx: &Gfx, color: u32, size: i32) -> Option<Image> {
     let mut c = Canvas::new(gfx, size, size, 1.0).ok()?;
     let side = size as f32;
     c.paint(Color(0.0, 0.0, 0.0, 0.0), |c| {
@@ -60,6 +64,12 @@ fn icon(gfx: &Gfx, color: u32) -> Option<Image> {
     });
     let pixels = c.pixels().as_chunks::<4>().0.to_vec();
     Some(Image { width: size as usize, height: size as usize, pixels })
+}
+
+/// A program that plays, with the same name as in the mixer.
+fn program(gfx: &Gfx, name: &str, color: u32) -> Arc<Program> {
+    let icon = icon(gfx, color, ui::cover_pixels(SCALE).icon);
+    Arc::new(Program { id: name.into(), name: name.into(), icon, listed: true })
 }
 
 /// Monitors with these levels, from left to right. One without a level doesn't answer.
@@ -101,7 +111,7 @@ impl World {
             path: name.into(),
             name: name.into(),
             volume: Volume { level, muted },
-            icon: icon(gfx, color),
+            icon: icon(gfx, color, ui::icon_pixels(SCALE)),
         };
         let paired = |name: &str, kind, link, battery| Device { address: 0, name: name.into(), kind, link, battery };
         let mut flags = [0.0; Flag::COUNT];
@@ -117,6 +127,7 @@ impl World {
             Flag::Light,
             Flag::Sun,
             Flag::Louder,
+            Flag::Shuffle,
         ] {
             flags[on.index()] = 1.0;
         }
@@ -144,16 +155,26 @@ impl World {
                 ],
             },
             track: Some(Track {
-                app: "Music".into(),
+                program: program(gfx, "Music", 0xD5533A),
                 title: "Evening Hills".into(),
                 artist: "The Quiet Coast".into(),
-                cover: Some(Arc::new(cover(ui::cover_pixels(SCALE)))),
+                album: "Long Way Home".into(),
+                number: Some((3, 11)),
+                genre: "Indie".into(),
+                cover: Some(Arc::new(cover())),
                 playing: true,
                 previous: true,
                 next: true,
+                shuffle: Some(true),
+                repeat: Some(Repeat::Off),
                 length: Some(214.0),
                 seekable: true,
-                players: 1,
+                others: vec![Other {
+                    program: program(gfx, "Browser", 0x3A7BD5),
+                    title: "How Mountains Grow".into(),
+                    artist: "Field Notes".into(),
+                    playing: false,
+                }],
                 ..Track::default()
             }),
             position: 83.0,
@@ -277,7 +298,8 @@ fn main() -> windows::core::Result<()> {
         w.network = Network { name: "Ethernet 2".into(), reach: Reach::Local, bars: None, wifi: None };
         let track = w.track.as_mut().unwrap();
         track.title = "A very long name of a track that nobody has enough room for".into();
-        (track.cover, track.length, track.players, track.playing) = (None, None, 2, false);
+        (track.cover, track.length, track.playing) = (None, None, false);
+        (track.shuffle, track.repeat, track.next) = (None, Some(Repeat::One), false);
     });
     let small = with(&|w| {
         w.monitors = monitors(&[("DELL U2723QE", Some(72.0)), ("LG ULTRAGEAR", Some(40.0))]);
@@ -291,7 +313,13 @@ fn main() -> windows::core::Result<()> {
         w.settings.buttons = vec![Kind::Dark, Kind::Capture, Kind::Awake];
         w.sound.volume = None;
         w.bluetooth = Bluetooth::default();
-        w.track.as_mut().unwrap().artist = String::new();
+        // A long video in a browser.
+        let track = w.track.as_mut().unwrap();
+        track.program = program(&gfx, "Browser", 0x3A7BD5);
+        (track.artist, track.album, track.genre) = (String::new(), String::new(), String::new());
+        (track.video, track.length, track.number) = (true, Some(5025.0), None);
+        (track.speed, track.paced, track.previous) = (Some(1.5), true, false);
+        track.others.clear();
     });
 
     for (suffix, theme, blur) in [
@@ -317,6 +345,13 @@ fn main() -> windows::core::Result<()> {
         ] {
             let (s, pointer) = (world.state(), Pointer { hover, ..none });
             all.push((name.into(), draw(ui::SCHEDULE_HEIGHT, pointer, &|c, sheet| ui::schedule_page(c, sheet, &s))));
+        }
+        for (name, world, hover) in
+            [("player", &whole, None), ("player-full", &full, None), ("player-few", &few, Some(Action::Seek))]
+        {
+            let (s, pointer) = (world.state(), Pointer { hover, ..none });
+            let height = ui::player_page_height(&s);
+            all.push((name.into(), draw(height, pointer, &|c, sheet| ui::player_page(c, sheet, &s))));
         }
         let s = State { charge: Charge::Schedule, ..whole.state() };
         all.push(("glow".into(), draw(ui::PEEK, none, &|c, sheet| ui::glow_page(c, sheet, &s))));
@@ -386,7 +421,7 @@ fn main() -> windows::core::Result<()> {
     Ok(())
 }
 
-/// The window, the sound and the schedule of the brightness, side by side with round corners.
+/// The window, the player, the sound and the schedule of the brightness, side by side with round corners.
 fn readme(dir: &str, lang: Lang) -> windows::core::Result<()> {
     const GAP: f32 = 20.0;
     const RADIUS: f32 = 8.0;
@@ -403,6 +438,7 @@ fn readme(dir: &str, lang: Lang) -> windows::core::Result<()> {
         let draw = |height, f: Draw| page(&gfx, &theme, blur, lang, height, none, f);
         let pages = [
             draw(ui::main_height(&s), &|c, sheet| ui::main_page(c, sheet, &s)),
+            draw(ui::player_page_height(&s), &|c, sheet| ui::player_page(c, sheet, &s)),
             draw(ui::sound_height(&s), &|c, sheet| ui::sound_page(c, sheet, &s)),
             draw(ui::SCHEDULE_HEIGHT, &|c, sheet| ui::schedule_page(c, sheet, &scheduled)),
         ];

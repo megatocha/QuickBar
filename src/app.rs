@@ -7,8 +7,9 @@ mod light;
 
 use crate::audio::{self, Audio, Sound, stepped};
 use crate::bluetooth::{self, Bluetooth, Link, Radios};
+use crate::exe;
 use crate::keys::{self, Keys};
-use crate::media::{self, Media, Track};
+use crate::media::{self, Media, Repeat, Track};
 use crate::network::{self, Network, Networks};
 use crate::radio::{RadioWatch, radio_event};
 use crate::settings::{Kind, Settings, Store};
@@ -102,6 +103,7 @@ enum Page {
     /// Only the brightness.
     Glow,
     Main,
+    Player,
     Sound,
     Devices,
     Settings,
@@ -120,6 +122,7 @@ impl Page {
     /// The button that opened this one.
     fn opener(self) -> Action {
         match self {
+            Self::Player => Action::OpenPlayer,
             Self::Sound => Action::OpenSound,
             Self::Devices => Action::OpenDevices,
             Self::Buttons => Action::OpenButtons,
@@ -134,7 +137,7 @@ impl Page {
     fn depth(self) -> u8 {
         match self {
             Self::Peek | Self::Glow | Self::Main => 0,
-            Self::Sound | Self::Devices | Self::Settings => 1,
+            Self::Player | Self::Sound | Self::Devices | Self::Settings => 1,
             Self::Buttons | Self::Languages | Self::Light => 2,
             Self::Schedule => 3,
         }
@@ -354,7 +357,7 @@ pub fn run(store: Store) -> Result<()> {
         app.from.audio.send(audio::Command::Icons(ui::icon_pixels(scale)));
         app.from.audio.send(audio::Command::Watch(false));
         app.from.audio.send(audio::Command::Devices);
-        app.from.media.send(media::Command::Cover(ui::cover_pixels(scale)));
+        app.from.media.send(media::Command::Sizes(ui::cover_pixels(scale)));
         app.look();
         APP.set(Some(app));
         pump();
@@ -453,6 +456,10 @@ impl App {
             if self.track.is_none() && matches!(self.captured, Some(Action::Seek)) {
                 (self.captured, self.seeking) = (None, None);
             }
+            if self.track.is_none() && self.page == Page::Player {
+                // The program was closed, there is nothing to show here any more.
+                self.turn_page(Page::Main);
+            }
             self.count_seconds();
         }
         if let Some(network) = self.from.networks.news() {
@@ -514,14 +521,22 @@ impl App {
             Flag::Tray => s.tray,
             Flag::Autostart => self.autostart,
             Flag::Accent => s.accent,
+            Flag::Shuffle => self.track.as_ref().is_some_and(|t| t.shuffle == Some(true)),
+            Flag::Repeat => self.repeat() != Repeat::Off,
+            Flag::RepeatOne => self.repeat() == Repeat::One,
         }
+    }
+
+    fn repeat(&self) -> Repeat {
+        self.track.as_ref().and_then(|t| t.repeat).unwrap_or(Repeat::Off)
     }
 
     fn sync_flags(&mut self, ms: f32) {
         let rest = [Flag::Bluetooth, Flag::Network, Flag::Muted, Flag::Playing, Flag::Player];
         let more = [Flag::Microphone, Flag::Captions, Flag::Keys, Flag::Tray, Flag::Autostart];
         let lights = [Flag::Light, Flag::Together, Flag::Sun, Flag::Louder, Flag::Loudest, Flag::Accent];
-        for flag in Kind::ALL.map(Flag::Button).into_iter().chain(rest).chain(more).chain(lights) {
+        let modes = [Flag::Shuffle, Flag::Repeat, Flag::RepeatOne];
+        for flag in Kind::ALL.map(Flag::Button).into_iter().chain(rest).chain(more).chain(lights).chain(modes) {
             let to = self.on(flag) as u8 as f32;
             let tween = &mut self.flags[flag.index()];
             if ms == 0.0 {
@@ -535,7 +550,8 @@ impl App {
 
     /// The position of the track moves only while somebody sees it.
     fn count_seconds(&self) {
-        let seen = self.canvas.is_some() && self.page == Page::Main && self.store.settings.player;
+        let page = self.page == Page::Player || self.page == Page::Main && self.store.settings.player;
+        let seen = self.canvas.is_some() && page;
         if seen && self.track.as_ref().is_some_and(|t| t.playing && t.length.is_some()) {
             self.set_timer(TIMER_SECOND, 1_000);
         } else {
@@ -644,7 +660,7 @@ impl App {
     fn opened(&mut self) {
         let scale = self.home.map_or(1.0, |b| b.scale);
         self.from.media.send(media::Command::Watch(true));
-        self.from.media.send(media::Command::Cover(ui::cover_pixels(scale)));
+        self.from.media.send(media::Command::Sizes(ui::cover_pixels(scale)));
         self.from.media.send(media::Command::Progress);
         self.look();
         self.check_monitors();
@@ -791,6 +807,7 @@ impl App {
         match self.page {
             Page::Peek | Page::Glow => ui::PEEK,
             Page::Main => ui::main_height(&s),
+            Page::Player => ui::player_page_height(&s),
             Page::Sound => ui::sound_height(&s),
             Page::Devices => ui::devices_height(&s),
             Page::Settings => ui::SETTINGS_HEIGHT,
@@ -866,6 +883,7 @@ impl App {
                 Page::Peek => ui::peek_page(c, sheet, &state),
                 Page::Glow => ui::glow_page(c, sheet, &state),
                 Page::Main => ui::main_page(c, sheet, &state),
+                Page::Player => ui::player_page(c, sheet, &state),
                 Page::Sound => ui::sound_page(c, sheet, &state),
                 Page::Devices => ui::devices_page(c, sheet, &state),
                 Page::Settings => ui::settings_page(c, sheet, &state),
@@ -991,12 +1009,43 @@ impl App {
             }
             Action::Previous => from.media.send(Plays::Previous),
             Action::Next => from.media.send(Plays::Next),
-            Action::Turn => from.media.send(Plays::Turn),
-            Action::ShowPlayer => {
-                if let Some(link) = self.track.as_ref().and_then(|t| media::link(&t.app)) {
-                    self.leave(link);
+            Action::Shuffle => {
+                if let Some(on) = self.track.as_mut().and_then(|t| t.shuffle.as_mut()) {
+                    *on = !*on;
+                    from.media.send(Plays::Shuffle(*on));
                 }
             }
+            Action::Repeat => {
+                if let Some(repeat) = self.track.as_mut().and_then(|t| t.repeat.as_mut()) {
+                    *repeat = repeat.next();
+                    from.media.send(Plays::Repeat(*repeat));
+                }
+            }
+            Action::Speed => {
+                if let Some(track) = &mut self.track {
+                    (track.position, track.at) = (track.position(), Some(Instant::now()));
+                    let speed = media::faster(track.speed.unwrap_or(1.0));
+                    track.speed = Some(speed);
+                    from.media.send(Plays::Speed(speed));
+                }
+            }
+            Action::Jump(by) => {
+                if let Some(track) = &self.track {
+                    self.seek(track.position() + by as f64);
+                }
+            }
+            Action::Choose(i) => {
+                if let Some(other) = self.track.as_ref().and_then(|t| t.others.get(i)) {
+                    from.media.send(Plays::Choose(other.program.id.clone()));
+                }
+            }
+            Action::Toggle(i) => {
+                if let Some(other) = self.track.as_mut().and_then(|t| t.others.get_mut(i)) {
+                    from.media.send(Plays::Toggle(other.program.id.clone()));
+                    other.playing = !other.playing;
+                }
+            }
+            Action::ShowPlayer => self.show_player(),
             Action::Network => match self.network.wifi {
                 Some(on) => {
                     from.networks.send(network::Command::Wifi(!on));
@@ -1023,6 +1072,7 @@ impl App {
             Action::AddDevice => self.leave("ms-settings:bluetooth"),
             Action::SoundSettings => self.leave("ms-settings:sound"),
             Action::Button(kind) => self.press_button(kind),
+            Action::OpenPlayer => self.turn_page(Page::Player),
             Action::OpenSound => self.turn_page(Page::Sound),
             Action::OpenDevices => self.turn_page(Page::Devices),
             Action::OpenSettings => self.turn_page(Page::Settings),
@@ -1040,6 +1090,23 @@ impl App {
         self.sync_flags(TOGGLE_MS);
         self.count_seconds();
         self.stale = true;
+    }
+
+    /// Brings the window of the program that plays to the front, or opens the program if it has none.
+    fn show_player(&mut self) {
+        let Some(track) = &self.track else { return };
+        let path = ui::mixer(&self.sound, &track.program).map(|i| self.sound.apps[i].path.clone());
+        if let Some(window) = path.as_ref().and_then(|path| exe::window(path, &track.title)) {
+            if unsafe { IsIconic(window) }.as_bool() {
+                let _ = unsafe { ShowWindowAsync(window, SW_RESTORE) };
+            }
+            keys::come_forward(window);
+            self.close();
+        } else if track.program.listed {
+            self.leave(exe::link(&track.program.id));
+        } else if let Some(path) = path {
+            self.leave(path);
+        }
     }
 
     /// Where the round buttons are drawn now, maybe on their way.
@@ -1207,8 +1274,9 @@ impl App {
             Some(Action::MicrophoneLevel | Action::MuteMicrophone) => self.step(Action::MicrophoneLevel, notches),
             Some(Action::App(i) | Action::MuteApp(i)) => self.step(Action::App(i), notches),
             Some(Action::Light(i) | Action::Sun(i)) => self.step_light(i, notches, false),
+            Some(Action::Seek) => self.step(Action::Seek, notches),
             _ if self.page == Page::Glow => self.step_light(self.own(), notches, false),
-            _ if matches!(self.page, Page::Main | Page::Peek) => self.nudge(notches),
+            _ if matches!(self.page, Page::Main | Page::Player | Page::Peek) => self.nudge(notches),
             _ => {}
         }
         self.keep_peek();
@@ -1322,7 +1390,8 @@ impl App {
                 self.set_level(slider, level.round(), if first { WHEEL_MS } else { 0.0 });
             }
             Some(Action::Seek) => {
-                let part = ui::level_at(Action::Seek, point.0).0 / 100.0;
+                let Some(line) = self.hits.iter().find(|h| h.action == Action::Seek).map(|h| h.rect) else { return };
+                let part = ui::seek_at(line, point.0);
                 self.seeking = self.track.as_ref().and_then(|t| t.length).map(|length| length * part as f64);
                 self.stale = true;
             }
@@ -1472,6 +1541,8 @@ impl App {
                 self.stale = true;
             }
             (VK_RETURN | VK_SPACE, Some(action)) => self.act(action),
+            // Like in any player.
+            (VK_SPACE, None) if matches!(self.page, Page::Main | Page::Player) => self.act(Action::PlayPause),
             _ => {}
         }
     }

@@ -53,6 +53,8 @@ pub static TEXT: Text = Text {
     buttons_more: "Нажмите, чтобы добавить",
     captions: "Подписи кнопок",
     player: "Плеер",
+    open_program: "Открыть {app}",
+    other_players: "Другие плееры",
     microphone_slider: "Ползунок микрофона",
     slider_color: "Цвет ползунков",
     neutral: "Обычный",
