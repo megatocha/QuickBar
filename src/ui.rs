@@ -79,6 +79,8 @@ const GLYPH: Font = Font::icon(16.0);
 const LARGE: Font = Font::icon(18.0);
 
 mod glyph {
+    use barkit::sound::Form;
+
     pub const SUN: &str = "\u{E706}";
     pub const LOW_SUN: &str = "\u{EC8A}";
     pub const SETTINGS: &str = "\u{E713}";
@@ -101,10 +103,9 @@ mod glyph {
     pub const MUSIC: &str = "\u{EC4F}";
     pub const MUTED: &str = "\u{E74F}";
     pub const VOLUME: [&str; 3] = ["\u{E993}", "\u{E994}", "\u{E995}"];
-    pub const SPEAKERS: &str = "\u{E7F5}";
-    pub const HEADPHONES: &str = "\u{E7F6}";
-    pub const MONITOR: &str = "\u{E7F4}";
-    pub const MICROPHONE: &str = "\u{E720}";
+    pub const HEADPHONES: &str = Form::Headphones.icon();
+    pub const MONITOR: &str = Form::Screen.icon();
+    pub const MICROPHONE: &str = Form::Microphone.icon();
     pub const MICROPHONE_OFF: &str = "\u{F781}";
     pub const SYSTEM: &str = "\u{E770}";
     pub const ETHERNET: &str = "\u{E839}";
@@ -1061,15 +1062,6 @@ fn microphone(p: &mut Page, s: &State, y: f32) {
     );
 }
 
-fn form(form: Form) -> &'static str {
-    match form {
-        Form::Speakers => glyph::SPEAKERS,
-        Form::Headphones => glyph::HEADPHONES,
-        Form::Screen => glyph::MONITOR,
-        Form::Microphone => glyph::MICROPHONE,
-    }
-}
-
 /// Where the sound goes. It opens the page with the devices and the programs.
 fn device_link(p: &mut Page, s: &State, y: f32) {
     let t = p.t;
@@ -1078,7 +1070,7 @@ fn device_link(p: &mut Page, s: &State, y: f32) {
     let name = shortened(p.c.gfx(), name, SMALL, 210.0).into_owned();
     let wide = p.c.measure(&name, SMALL).ceil();
     p.button(Rect::new(MARGIN - 10.0, y - 16.0, wide + 68.0, 32.0), 16.0, Action::OpenSound);
-    let icon = device.map_or(glyph::SPEAKERS, |d| form(d.form));
+    let icon = device.map_or(Form::default(), |d| d.form).icon();
     p.c.text(icon, GLYPH, MARGIN + 7.0, y, Align::Center, t.text);
     p.c.text(&name, SMALL, MARGIN + 24.0, y, Align::Left, t.text);
     p.c.text(glyph::NEXT, Font::icon(10.0), MARGIN + 24.0 + wide + 13.0, y, Align::Center, t.muted);
@@ -1722,7 +1714,7 @@ fn row(p: &mut Page, s: &State, side: Side, i: usize, r: Rect) {
     let (middle, end) = (r.y + ROW / 2.0, r.x + r.w - 24.0);
     // A closed list has nothing to tell the chosen device from.
     let color = t.text.mix(t.accent, on * seen);
-    p.c.text(form(device.form), GLYPH, r.x + 24.0, middle, Align::Center, color);
+    p.c.text(device.form.icon(), GLYPH, r.x + 24.0, middle, Align::Center, color);
     p.line(&device.name, SMALL, (r.x + 46.0, middle), r.w - 46.0 - 44.0, t.text);
     if list.len() > 1 {
         p.c.text(glyph::CHECK, GLYPH, end, middle, Align::Center, t.accent.fade(on * seen));
