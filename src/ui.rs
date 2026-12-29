@@ -30,7 +30,7 @@ const INNER: f32 = WIDTH - 2.0 * PAD;
 const MARGIN: f32 = 22.0;
 const RIGHT: f32 = WIDTH - MARGIN;
 const RADIUS: f32 = 18.0;
-const FOOTER: f32 = 46.0;
+pub const FOOTER: f32 = 46.0;
 const HEADER: f32 = 52.0;
 const STEP: f32 = 38.0;
 
