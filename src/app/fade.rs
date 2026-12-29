@@ -21,18 +21,18 @@ impl Fade {
         Self { before: canvas.pixels().as_chunks().0.to_vec(), height, done }
     }
 
-    /// Lays the old frame over a new one. The main page stands on the bottom edge of the window: when that is
-    /// `height` now, the old frame moves with it.
-    pub fn over(&self, canvas: &mut Canvas, height: f32) {
+    /// Lays the old frame over a new one, `down` tells how far the page has moved on the canvas since then.
+    pub fn over(&self, canvas: &mut Canvas, down: f32) {
         let (part, width) = (1.0 - self.done.value(), canvas.width as usize);
         if part <= 0.0 || self.before.len() != canvas.pixels().len() / 4 {
             return;
         }
-        let down = ((height - self.height) * canvas.scale).round() as isize * width as isize;
+        let down = (down * canvas.scale).round() as isize * width as isize;
         let mut pixels = canvas.pixels().as_chunks::<4>().0.to_vec();
         melt(&mut pixels, &self.before, down, (part * 256.0) as i32);
         let image = Image { width, height: canvas.height as usize, pixels };
         let whole = Rect::new(0.0, 0.0, width as f32 / canvas.scale, canvas.height as f32 / canvas.scale);
+        canvas.drop = 0.0;
         canvas.paint(Color(0.0, 0.0, 0.0, 0.0), |c| c.image(&image, whole, 0.0));
     }
 }
@@ -56,7 +56,7 @@ impl App {
         let told = Some(self.told());
         let before = std::mem::replace(&mut self.told, told);
         // A page that slides moves everything anyway.
-        if before.is_none() || before == told || self.turn.running() {
+        if before.is_none() || before == told || self.turning() {
             return;
         }
         if let Some(canvas) = &self.canvas {
