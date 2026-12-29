@@ -9,6 +9,8 @@ use crate::tray::Zone;
 
 /// The icons of Windows are this big.
 const ICON: f32 = 16.0;
+/// How strong an icon of Windows is drawn again. At full strength its soft edges get too heavy.
+const AGAIN: f32 = 0.85;
 
 /// What lies over the network and sound icons.
 #[derive(Clone, Copy)]
@@ -17,6 +19,9 @@ pub struct Veil {
     pub hover: f32,
     pub press: f32,
     pub patches: [Option<Patch>; 2],
+    /// The sound icon of Windows, in pixels.
+    pub sound: Zone,
+    pub speaker: Speaker,
 }
 
 /// A picture in place of an icon of Windows.
@@ -52,15 +57,29 @@ pub fn veil(c: &mut Canvas, t: &Theme, v: Veil) {
     let patches = v.patches.iter().flatten().filter(|p| p.seen > 0.0);
     for p in patches.clone() {
         // The icon of Windows can't be taken away, so the color of the taskbar covers it.
+        // It lives its own life behind the blur, and soft edges hide a small difference.
         let (left, right) = (p.icon.start + 1, p.icon.end - 1);
-        for x in left..right {
-            let part = (x - left) as f32 / (right - left).max(1) as f32;
-            let column = Rect::new(x as f32 / scale, h / 2.0 - 11.0, 1.0 / scale, 22.0);
-            c.fill(column, 0.0, p.behind[0].mix(p.behind[1], part).fade(p.seen));
+        for (inset, share) in [(0.0, 0.35), (1.0, 0.5), (2.0, 1.0)] {
+            let edge = (inset * scale).round() as i32;
+            let (top, tall) = (h / 2.0 - 11.0 + edge as f32 / scale, 22.0 - 2.0 * edge as f32 / scale);
+            for x in left + edge..right - edge {
+                let part = (x - left) as f32 / (right - left).max(1) as f32;
+                let column = Rect::new(x as f32 / scale, top, 1.0 / scale, tall);
+                c.fill(column, 0.0, p.behind[0].mix(p.behind[1], part).fade(p.seen * share));
+            }
         }
     }
     if v.hover > 0.0 {
         c.fill(Rect::new(0.0, 4.0, w, h - 8.0), 4.0, t.hover.mix(t.pressed, v.press).fade(v.hover));
+        // The highlight lies over the icon of Windows and makes a dark one pale next to the sun: draw it again.
+        if !t.dark || contrast(t) {
+            let silence = v.patches[1].map_or(0.0, |p| p.seen);
+            let color = t.text.fade(AGAIN * v.hover * (1.0 - silence));
+            let x = (v.sound.start + v.sound.end) as f32 / 2.0 / scale;
+            for (icon, share) in v.speaker.layers().into_iter().filter(|(_, share)| *share > 0.0) {
+                c.text(icon, Font::icon(ICON), x, h / 2.0, Align::Center, color.fade(share));
+            }
+        }
     }
     for p in patches {
         let at = ((p.icon.start + p.icon.end) as f32 / 2.0 / scale, h / 2.0);
@@ -123,7 +142,7 @@ pub(super) fn slider(p: &mut Page, s: &State, i: usize, y: f32) {
             name: &name,
             level: shown,
             muted: (monitor.state == Talk::Asking) as u8 as f32,
-            accent: s.settings.accent,
+            accent: s.on(Flag::Accent),
             held: s.held,
             action: Action::Light(i),
             mute: Action::Sun(i),
@@ -264,7 +283,8 @@ pub fn schedule_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
     for (i, point) in curve.points().iter().enumerate() {
         let (x, y) = (chart_x(point.minute as f32), chart_y(point.level as f32));
         let dot = |r: f32| Rect::new(x - r, y - r, 2.0 * r, 2.0 * r);
-        let r = if chosen == Some(i) { 7.0 } else { 5.5 };
+        let near = if pointer.focus == Some(Action::Point(i)) { 1.0 } else { p.lit(Action::Point(i)).0 };
+        let r = 5.5 + 1.5 * near;
         p.c.fill(dot(r + 2.0), r + 2.0, t.popup());
         p.c.fill(dot(r), r, color);
         p.hits.push(Hit { rect: dot(11.0), action: Action::Point(i) });

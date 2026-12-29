@@ -234,10 +234,12 @@ pub enum Flag {
     /// One more wave at the speaker, and one more.
     Louder,
     Loudest,
+    /// The sliders have the color of Windows.
+    Accent,
 }
 
 impl Flag {
-    pub const COUNT: usize = Kind::ALL.len() + 15;
+    pub const COUNT: usize = Kind::ALL.len() + 16;
 
     pub fn index(self) -> usize {
         let after = |i| Kind::ALL.len() + i;
@@ -258,6 +260,7 @@ impl Flag {
             Self::Sun => after(12),
             Self::Louder => after(13),
             Self::Loudest => after(14),
+            Self::Accent => after(15),
         }
     }
 }
@@ -286,6 +289,8 @@ pub struct State<'a> {
     /// Levels that the sliders show on their way to the real ones.
     pub level: f32,
     pub microphone: f32,
+    /// Of the programs, in their order.
+    pub apps: &'a [f32],
     pub monitors: &'a [Monitor],
     /// The monitor with the window.
     pub own: usize,
@@ -299,6 +304,8 @@ pub struct State<'a> {
     pub held: Held,
     /// A round button that is carried to another place, and where its middle is.
     pub carried: Option<(Kind, (f32, f32))>,
+    /// Where the round buttons were before the last change, and how far they are on their way from there.
+    pub desk: Option<(&'a Desk, f32)>,
 }
 
 impl State<'_> {
@@ -352,11 +359,13 @@ fn off(t: &Theme) -> Color {
 }
 
 /// The filled part of a slider and what lies on it.
-fn ink(t: &Theme, accent: bool) -> (Color, Color) {
-    match accent || contrast(t) {
-        true => (t.accent, t.on_accent),
-        false => (Color(t.text.0, t.text.1, t.text.2, 1.0).mix(t.solid().sheet, 0.06), t.solid().sheet),
+fn ink(t: &Theme, accent: f32) -> (Color, Color) {
+    if contrast(t) {
+        return (t.accent, t.on_accent);
     }
+    let sheet = t.solid().sheet;
+    let neutral = Color(t.text.0, t.text.1, t.text.2, 1.0).mix(sheet, 0.06);
+    (neutral.mix(t.accent, accent), sheet.mix(t.on_accent, accent))
 }
 
 impl<'a> Page<'a> {
@@ -469,26 +478,26 @@ impl<'a> Page<'a> {
         self.focus(track, 12.0, action);
     }
 
-    fn segments(&mut self, y: f32, options: &[(&str, Action, bool)]) {
+    /// One of two. `second` from 0 to 1: the mark slides from the first one.
+    fn segments(&mut self, y: f32, options: [(&str, Action); 2], second: f32) {
         let t = *self.t;
-        let widths: Vec<f32> = options.iter().map(|o| segment(self.c.gfx(), o.0)).collect();
-        let total: f32 = widths.iter().sum();
-        let mut x = RIGHT - total - 2.0;
-        self.c.fill(Rect::new(x - 2.0, y - 15.0, total + 4.0, 30.0), 15.0, off(&t));
-        for (&(name, action, selected), w) in options.iter().zip(widths) {
-            let rect = Rect::new(x, y - 13.0, w, 26.0);
-            if selected {
-                self.c.fill(rect, 13.0, if t.dark { t.text.fade(0.18) } else { t.on_accent.fade(0.95) });
-                if contrast(&t) {
-                    self.c.stroke(rect, 13.0, 1.0, t.line);
-                }
+        let [w0, w1] = options.map(|o| segment(self.c.gfx(), o.0));
+        let x = RIGHT - w0 - w1 - 2.0;
+        self.c.fill(Rect::new(x - 2.0, y - 15.0, w0 + w1 + 4.0, 30.0), 15.0, off(&t));
+        let mark = Rect::new(x + w0 * second, y - 13.0, w0 + (w1 - w0) * second, 26.0);
+        self.c.fill(mark, 13.0, if t.dark { t.text.fade(0.18) } else { t.on_accent.fade(0.95) });
+        if contrast(&t) {
+            self.c.stroke(mark, 13.0, 1.0, t.line);
+        }
+        let places = [(Rect { x, w: w0, ..mark }, 1.0 - second), (Rect { x: x + w0, w: w1, ..mark }, second)];
+        for ((name, action), (rect, chosen)) in options.into_iter().zip(places) {
+            if chosen > 0.5 {
                 self.hits.push(Hit { rect, action });
                 self.focus(rect, 13.0, action);
             } else {
                 self.button(rect, 13.0, action);
             }
-            self.c.text(name, SMALL, x + w / 2.0, y, Align::Center, if selected { t.text } else { t.muted });
-            x += w;
+            self.c.text(name, SMALL, rect.x + rect.w / 2.0, y, Align::Center, t.muted.mix(t.text, chosen));
         }
     }
 
@@ -595,7 +604,8 @@ struct Slide<'a> {
     name: &'a str,
     level: f32,
     muted: f32,
-    accent: bool,
+    /// From 0 to 1: the color of Windows.
+    accent: f32,
     held: Held,
     action: Action,
     mute: Action,
@@ -742,6 +752,33 @@ pub fn peek_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
     p.hits
 }
 
+/// The speaker and its waves. All from 0 to 1.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Speaker {
+    muted: f32,
+    louder: f32,
+    loudest: f32,
+}
+
+impl Speaker {
+    pub fn new(on: &[f32; Flag::COUNT]) -> Self {
+        let on = |flag: Flag| on[flag.index()];
+        Self { muted: on(Flag::Muted), louder: on(Flag::Louder), loudest: on(Flag::Loudest) }
+    }
+
+    /// Pictures on top of each other and how much of each is seen.
+    fn layers(self) -> [(&'static str, f32); 4] {
+        let Self { muted, louder, loudest } = self;
+        let heard = leaving(muted);
+        [
+            (glyph::VOLUME[0], heard * leaving(louder)),
+            (glyph::VOLUME[1], heard * coming(louder) * leaving(loudest)),
+            (glyph::VOLUME[2], heard * coming(loudest)),
+            (glyph::MUTED, coming(muted)),
+        ]
+    }
+}
+
 fn volume(p: &mut Page, s: &State, y: f32) {
     let r = Rect::new(PAD, y, INNER, SLIDER);
     if s.sound.volume.is_none() {
@@ -749,22 +786,15 @@ fn volume(p: &mut Page, s: &State, y: f32) {
         p.c.text(p.lang.no_output, SMALL, WIDTH / 2.0, y + SLIDER / 2.0, Align::Center, p.t.muted);
         return;
     }
-    let (muted, louder, loudest) = (s.on(Flag::Muted), s.on(Flag::Louder), s.on(Flag::Loudest));
-    let heard = leaving(muted);
-    let icon = Icon::Layers([
-        (glyph::VOLUME[0], heard * leaving(louder)),
-        (glyph::VOLUME[1], heard * coming(louder) * leaving(loudest)),
-        (glyph::VOLUME[2], heard * coming(loudest)),
-        (glyph::MUTED, coming(muted)),
-    ]);
+    let icon = Icon::Layers(Speaker::new(s.on).layers());
     p.slider(
         r,
         Slide {
             icon,
             name: "",
             level: s.level,
-            muted,
-            accent: s.settings.accent,
+            muted: s.on(Flag::Muted),
+            accent: s.on(Flag::Accent),
             held: s.held,
             action: Action::Level,
             mute: Action::Mute,
@@ -786,7 +816,7 @@ fn microphone(p: &mut Page, s: &State, y: f32) {
             name: "",
             level: s.microphone,
             muted,
-            accent: s.settings.accent,
+            accent: s.on(Flag::Accent),
             held: s.held,
             action: Action::MicrophoneLevel,
             mute: Action::MuteMicrophone,
@@ -1092,9 +1122,9 @@ fn program(p: &mut Page, s: &State, i: usize, app: &audio::App, y: f32) {
         Slide {
             icon,
             name: if app.path.is_empty() { p.lang.system_sounds } else { &app.name },
-            level: app.volume.level,
+            level: s.apps.get(i).copied().unwrap_or(app.volume.level),
             muted: app.volume.silent() as u8 as f32,
-            accent: s.settings.accent,
+            accent: s.on(Flag::Accent),
             held: s.held,
             action: Action::App(i),
             mute: Action::MuteApp(i),
@@ -1203,9 +1233,8 @@ pub fn settings_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
         p.toggle(whole(row(i)), row(i), s.on(flag), action);
     }
     name(&mut p, 5, lang.slider_color);
-    let accent = s.settings.accent;
-    let colors = [(lang.neutral, Action::Accent(false), !accent), (lang.accent, Action::Accent(true), accent)];
-    p.segments(row(5), &colors);
+    let colors = [(lang.neutral, Action::Accent(false)), (lang.accent, Action::Accent(true))];
+    p.segments(row(5), colors, s.on(Flag::Accent));
     name(&mut p, 6, lang.wheel_step);
     let step = s.settings.step;
     let dim = |more: bool| if more { t.text } else { t.faint };
@@ -1231,6 +1260,36 @@ pub fn buttons_page_height(s: &Settings) -> f32 {
     HEADER + part(s.buttons.len()) + part(Kind::ALL.len() - s.buttons.len()) + PAD
 }
 
+/// Where everything stands on that page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Desk {
+    /// The middle of every button and how much of it is seen: those that are not in the window are pale.
+    pub places: Vec<(Kind, (f32, f32), f32)>,
+    /// How tall the card with the chosen ones is.
+    card: f32,
+}
+
+impl Desk {
+    pub fn new(s: &Settings) -> Self {
+        let count = s.buttons.len();
+        let card = if count > 0 { buttons_height(count, true) } else { 0.0 };
+        let below = HEADER + if count > 0 { HINT + card } else { 0.0 } + HINT;
+        let chosen = s.buttons.iter().enumerate().map(|(i, kind)| (*kind, place_of(i), 1.0));
+        let rest = spare(s).into_iter().enumerate().map(|(i, kind)| (kind, cell(i, COLUMNS, below, NAME), 0.6));
+        Self { places: chosen.chain(rest).collect(), card }
+    }
+
+    /// Somewhere on the way to another one.
+    pub fn mix(&self, to: &Self, done: f32) -> Self {
+        let m = |a: f32, b: f32| a + (b - a) * done;
+        let place = |&(kind, at, seen): &(Kind, (f32, f32), f32)| {
+            let (_, from, was) = *self.places.iter().find(|p| p.0 == kind).unwrap_or(&(kind, at, seen));
+            (kind, (m(from.0, at.0), m(from.1, at.1)), m(was, seen))
+        };
+        Self { places: to.places.iter().map(place).collect(), card: m(self.card, to.card) }
+    }
+}
+
 /// The middle of the place on that page.
 pub fn place_of(i: usize) -> (f32, f32) {
     cell(i, COLUMNS, HEADER + HINT, NAME)
@@ -1250,28 +1309,27 @@ pub fn buttons_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
     let (t, lang) = (sheet.theme, sheet.lang);
     let mut p = Page::new(c, sheet);
     p.header(lang.buttons);
+    let to = Desk::new(s.settings);
+    let desk = s.desk.map_or_else(|| to.clone(), |(from, done)| from.mix(&to, done));
+    let hint = |p: &mut Page, text: &str, y: f32| {
+        p.c.text(text, CAPTION, MARGIN, y + HINT / 2.0 - 2.0, Align::Left, t.muted);
+    };
     let mut y = HEADER;
-    let spare = spare(s.settings);
-    for (list, hint, chosen) in [(&s.settings.buttons, lang.buttons_hint, true), (&spare, lang.buttons_more, false)] {
-        if list.is_empty() {
-            continue;
+    if !s.settings.buttons.is_empty() {
+        hint(&mut p, lang.buttons_hint, y);
+        p.card(Rect::new(PAD, y + HINT, INNER, desk.card));
+        y += HINT + desk.card;
+    }
+    if s.settings.buttons.len() < Kind::ALL.len() {
+        hint(&mut p, lang.buttons_more, y);
+    }
+    for (kind, at, seen) in desk.places {
+        if s.carried.is_none_or(|(carried, _)| carried != kind) {
+            edited(&mut p, kind, at, seen);
+        } else {
+            // The place it will take.
+            p.c.stroke(Rect::new(at.0 - 22.0, at.1 - 22.0, ROUND, ROUND), ROUND / 2.0, 1.0, t.faint);
         }
-        p.c.text(hint, CAPTION, MARGIN, y + HINT / 2.0 - 2.0, Align::Left, t.muted);
-        y += HINT;
-        let height = buttons_height(list.len(), true);
-        if chosen {
-            p.card(Rect::new(PAD, y, INNER, height));
-        }
-        for (i, kind) in list.iter().enumerate() {
-            let at = cell(i, COLUMNS, y, NAME);
-            if s.carried.is_none_or(|(carried, _)| carried != *kind) {
-                edited(&mut p, *kind, at, chosen);
-            } else {
-                // The place it will take.
-                p.c.stroke(Rect::new(at.0 - 22.0, at.1 - 22.0, ROUND, ROUND), ROUND / 2.0, 1.0, t.faint);
-            }
-        }
-        y += height;
     }
     if let Some((kind, at)) = s.carried {
         // Whatever it flies over must not shine through.
@@ -1282,10 +1340,10 @@ pub fn buttons_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
     p.hits
 }
 
-fn edited(p: &mut Page, kind: Kind, at: (f32, f32), chosen: bool) {
+fn edited(p: &mut Page, kind: Kind, at: (f32, f32), seen: f32) {
     let (icon, caption) = face(kind, p.lang, false);
     let opacity = p.c.opacity;
-    p.c.opacity = if chosen { opacity } else { opacity * 0.6 };
+    p.c.opacity *= seen;
     p.round([icon; 2], at, ROUND, 0.0, Action::Edit(kind));
     p.c.text(caption, TINY, at.0, at.1 + ROUND / 2.0 + 12.0, Align::Center, p.t.muted);
     p.c.opacity = opacity;
@@ -1334,9 +1392,23 @@ mod tests {
         let mut seen: Vec<_> = Kind::ALL.map(|k| Flag::Button(k).index()).to_vec();
         seen.extend([Flag::Bluetooth, Flag::Network, Flag::Muted, Flag::Playing, Flag::Player].map(Flag::index));
         seen.extend([Flag::Light, Flag::Together, Flag::Sun, Flag::Louder, Flag::Loudest].map(Flag::index));
+        seen.push(Flag::Accent.index());
         seen.extend([Flag::Microphone, Flag::Captions, Flag::Keys, Flag::Tray, Flag::Autostart].map(Flag::index));
         seen.sort();
         assert_eq!(seen, (0..Flag::COUNT).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn buttons_go_from_place_to_place() {
+        let mut s = Settings { buttons: vec![Kind::Dark, Kind::Night], ..Settings::default() };
+        let before = Desk::new(&s);
+        assert_eq!(before.places.len(), Kind::ALL.len());
+        s.buttons.swap(0, 1);
+        let after = Desk::new(&s);
+        assert_eq!(before.mix(&after, 1.0), after);
+        let half = before.mix(&after, 0.5);
+        let middle = (place_of(0).0 + place_of(1).0) / 2.0;
+        assert!(half.places[..2].iter().all(|p| (p.1.0 - middle).abs() < 0.01 && p.2 == 1.0));
     }
 
     #[test]

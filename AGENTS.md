@@ -26,6 +26,7 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 | --- | --- |
 | `src/app.rs` | Windows, the message loop, input, when to draw |
 | `src/app/cover.rs` | The window over the network and sound icons: the sun, the wheel, the color of the taskbar behind it |
+| `src/app/fade.rs` | Melts one frame into another when names, icons or marks change |
 | `src/app/light.rs` | The schedule at work, monitors that come and go |
 | `src/ui.rs` | Lays out and draws the pages, knows nothing about windows |
 | `src/ui/light.rs` | Draws the sun over the icon, the sliders and the pages of the brightness |

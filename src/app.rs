@@ -2,6 +2,7 @@
 //! frames are drawn only when something has changed or an animation is running.
 
 mod cover;
+mod fade;
 mod light;
 
 use crate::audio::{self, Audio, Sound, stepped};
@@ -10,7 +11,7 @@ use crate::keys::{self, Keys};
 use crate::media::{self, Media, Track};
 use crate::network::{self, Network, Networks};
 use crate::radio::{RadioWatch, radio_event};
-use crate::settings::{Kind, Store};
+use crate::settings::{Kind, Settings, Store};
 use crate::switches::{self, States, Switches};
 use crate::tray::Tray;
 use crate::ui::{self, Action, Flag, Held, Hit, Pointer};
@@ -20,11 +21,13 @@ use barkit::shell::{self, Taskbar};
 use barkit::startup::Startup;
 use barkit::theme::Theme;
 use cover::Cover;
+use fade::Fade;
 use light::Lights;
 use std::cell::RefCell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
@@ -58,7 +61,11 @@ const TIMER_BEHIND: usize = 5;
 const TIMER_LOOK: usize = 6;
 
 /// How long the slider stays after the last turn of the wheel.
-const PEEK_STAYS_MS: u32 = 1_200;
+const PEEK_STAYS: Duration = Duration::from_millis(1_200);
+/// Meanwhile it looks this often whether the mouse has gone away: then nobody needs it any more.
+const PEEK_LOOKS_MS: u32 = 200;
+/// The mouse is still near the slider and the icons.
+const NEAR: f32 = 32.0;
 /// The icons at the clock appear with an animation, measure them once it is over.
 const AROUND_MS: u32 = 400;
 
@@ -74,6 +81,7 @@ const SCROLL_MS: f32 = 140.0;
 /// The light goes out slower than it comes.
 const LEAVE_MS: f32 = 220.0;
 const SONG_MS: f32 = 320.0;
+const FADE_MS: f32 = 180.0;
 /// How far one notch of the wheel moves a page.
 const SCROLL: f32 = 72.0;
 const MARGIN: f32 = 12.0;
@@ -201,6 +209,8 @@ struct App {
     flags: [Tween; Flag::COUNT],
     level: Tween,
     microphone: Tween,
+    /// The levels of the programs.
+    apps: Vec<Tween>,
     /// The slider that is held or was held the last.
     held: Option<Action>,
     grip: Tween,
@@ -210,6 +220,13 @@ struct App {
     /// Where the mouse went down.
     pulled_from: Option<(f32, f32)>,
     carried: Option<Carried>,
+    /// Where the round buttons were before they were moved.
+    desk: Option<(ui::Desk, Tween)>,
+    /// What the last frame told in words and pictures, see `told`.
+    told: Option<u64>,
+    fade: Option<Fade>,
+    /// When the slider goes away by itself.
+    peek_until: Instant,
     /// What to open when the window has gone, so that it is not in the way.
     then: Option<HSTRING>,
     /// What moved in the last frame.
@@ -308,12 +325,17 @@ pub fn run(store: Store) -> Result<()> {
             flags: [still; Flag::COUNT],
             level: still,
             microphone: still,
+            apps: Vec::new(),
             held: None,
             grip: still,
             pull: still,
             seeking: None,
             pulled_from: None,
             carried: None,
+            desk: None,
+            told: None,
+            fade: None,
+            peek_until: Instant::now(),
             then: None,
             moving: Moving::default(),
             stale: false,
@@ -412,6 +434,16 @@ impl App {
                     tween.go(to, WHEEL_MS);
                 }
             }
+            let levels = self.sound.apps.iter().map(|a| a.volume.level);
+            if same && self.apps.len() == self.sound.apps.len() {
+                for (tween, to) in self.apps.iter_mut().zip(levels) {
+                    if (tween.target() - to).abs() > 0.01 {
+                        tween.go(to, WHEEL_MS);
+                    }
+                }
+            } else {
+                self.apps = levels.map(Tween::at).collect();
+            }
         }
         if let Some(track) = self.from.media.news() {
             self.change_track(track);
@@ -478,13 +510,14 @@ impl App {
             Flag::Keys => s.keys,
             Flag::Tray => s.tray,
             Flag::Autostart => self.autostart,
+            Flag::Accent => s.accent,
         }
     }
 
     fn sync_flags(&mut self, ms: f32) {
         let rest = [Flag::Bluetooth, Flag::Network, Flag::Muted, Flag::Playing, Flag::Player];
         let more = [Flag::Microphone, Flag::Captions, Flag::Keys, Flag::Tray, Flag::Autostart];
-        let lights = [Flag::Light, Flag::Together, Flag::Sun, Flag::Louder, Flag::Loudest];
+        let lights = [Flag::Light, Flag::Together, Flag::Sun, Flag::Louder, Flag::Loudest, Flag::Accent];
         for flag in Kind::ALL.map(Flag::Button).into_iter().chain(rest).chain(more).chain(lights) {
             let to = self.on(flag) as u8 as f32;
             let tween = &mut self.flags[flag.index()];
@@ -583,6 +616,8 @@ impl App {
         (self.level, self.microphone) = (Tween::at(self.level.target()), Tween::at(self.microphone.target()));
         (self.song, self.then) = ((None, true, Tween::at(1.0)), None);
         self.glow.clear();
+        self.apps.iter_mut().for_each(|t| *t = Tween::at(t.target()));
+        (self.desk, self.told, self.fade) = (None, None, None);
         self.autostart = STARTUP.enabled();
         self.sync_flags(0.0);
         self.make_canvas();
@@ -682,6 +717,7 @@ impl App {
     fn closed(&mut self) {
         let _ = unsafe { ShowWindow(self.flyout, SW_HIDE) };
         self.canvas = None;
+        self.fade = None;
         self.home = None;
         self.lights.monitors.settle();
         self.remember();
@@ -731,6 +767,7 @@ impl App {
             bluetooth: &self.bluetooth,
             level: self.level.value(),
             microphone: self.microphone.value(),
+            apps: &[],
             monitors: self.lights.monitors.list(),
             own: self.own(),
             charge: self.charge(),
@@ -740,6 +777,7 @@ impl App {
             on: &[0.0; Flag::COUNT],
             held: Held { action: self.held, grip: self.grip.value(), pull: self.pull.value() },
             carried: self.carried.filter(|c| c.moving).map(|c| (c.kind, c.at)),
+            desk: self.desk.as_ref().map(|(from, done)| (from, done.value())),
         }
     }
 
@@ -788,6 +826,7 @@ impl App {
     }
 
     fn paint_flyout(&mut self) {
+        self.compare();
         let height = self.page_height();
         self.height.go(height, PAGE_MS);
         let farthest = self.farthest();
@@ -805,7 +844,8 @@ impl App {
             _ => -28.0,
         };
         let on = self.flags.map(|t| t.value());
-        let state = ui::State { on: &on, ..self.state() };
+        let apps: Vec<_> = self.apps.iter().map(Tween::value).collect();
+        let state = ui::State { on: &on, apps: &apps, ..self.state() };
         let mut hits = Vec::new();
         let theme = if self.backdrop { self.theme } else { self.theme.solid() };
         let lang = self.store.settings.lang();
@@ -837,6 +877,9 @@ impl App {
             hits = draw(c, self.page);
         });
         self.hits = hits;
+        if let Some(fade) = &self.fade {
+            fade.over(&mut canvas, if self.page == Page::Main { height } else { fade.height });
+        }
         if let Some(layer) = self.layer {
             let _ = canvas.present_layered(layer);
         }
@@ -862,7 +905,12 @@ impl App {
         Moving {
             window: self.open.running(),
             page: self.canvas.is_some()
-                && (glow || page.iter().chain(&self.flags).any(Tween::running) || self.lights.monitors.moving()),
+                && (glow
+                    || self.apps.iter().any(Tween::running)
+                    || self.desk.iter().any(|d| d.1.running())
+                    || self.fade.iter().any(|f| f.done.running())
+                    || page.iter().chain(&self.flags).any(Tween::running)
+                    || self.lights.monitors.moving()),
             cover: self.cover.as_ref().is_some_and(Cover::moving),
         }
     }
@@ -884,7 +932,7 @@ impl App {
             }
         }
         if !now.page {
-            self.song.0 = None;
+            (self.song.0, self.desk, self.fade) = (None, None, None);
             self.glow.retain(|(_, hover, _)| hover.target() > 0.0);
         }
         if now.cover || before.cover || now.page || stale {
@@ -989,6 +1037,34 @@ impl App {
         self.stale = true;
     }
 
+    /// Where the round buttons are drawn now, maybe on their way.
+    fn desk_now(&self) -> ui::Desk {
+        let to = ui::Desk::new(&self.store.settings);
+        self.desk.as_ref().map_or_else(|| to.clone(), |(from, done)| from.mix(&to, done.value()))
+    }
+
+    fn leave_desk(&mut self, from: ui::Desk) {
+        let mut done = Tween::at(0.0);
+        done.go(1.0, PAGE_MS);
+        self.desk = Some((from, done));
+    }
+
+    /// Moves the round buttons on their page.
+    fn arrange(&mut self, change: impl FnOnce(&mut Settings)) {
+        let from = self.desk_now();
+        let before = self.store.settings.buttons.clone();
+        change(&mut self.store.settings);
+        if before != self.store.settings.buttons {
+            self.leave_desk(from);
+        }
+        self.stale = true;
+    }
+
+    fn rearrange(&mut self, change: impl FnOnce(&mut Settings)) {
+        self.arrange(change);
+        self.store.save();
+    }
+
     fn press_button(&mut self, kind: Kind) {
         let switches = &self.from.switches;
         match kind {
@@ -1027,7 +1103,7 @@ impl App {
     fn change(&mut self, action: Action) {
         let s = &mut self.store.settings;
         match action {
-            Action::Edit(kind) => s.switch(kind),
+            Action::Edit(kind) => return self.rearrange(|s| s.switch(kind)),
             Action::Player => s.player = !s.player,
             Action::Microphone => s.microphone = !s.microphone,
             Action::Captions => s.captions = !s.captions,
@@ -1178,6 +1254,9 @@ impl App {
             Action::App(i) => {
                 if let Some(app) = self.sound.apps.get_mut(i) {
                     app.volume = audio::Volume { level, muted: false };
+                    if let Some(tween) = self.apps.get_mut(i) {
+                        if ms > 0.0 { tween.go(level, ms) } else { *tween = Tween::at(level) }
+                    }
                     audio.send(audio::Command::App(app.path.clone(), level));
                 }
             }
@@ -1249,7 +1328,7 @@ impl App {
                 carried.at = point;
                 if carried.moving {
                     if let Some(to) = ui::place_at(&self.store.settings, point) {
-                        self.store.settings.carry(kind, to);
+                        self.arrange(|s| s.carry(kind, to));
                     }
                     self.stale = true;
                 }
@@ -1310,11 +1389,15 @@ impl App {
 
     fn release(&mut self, point: (f32, f32)) {
         let target = self.forget();
-        let carried = self.carried.take().is_some_and(|c| c.moving);
+        let carried = self.carried.take().filter(|c| c.moving);
         if let Some(to) = self.seeking.take() {
             self.seek(to);
         }
-        if carried {
+        if let Some(carried) = carried {
+            // It flies to its place from the hand.
+            let mut from = self.desk_now();
+            from.places.iter_mut().filter(|p| p.0 == carried.kind).for_each(|p| p.1 = carried.at);
+            self.leave_desk(from);
             self.store.save();
         // A point may be let go anywhere.
         } else if let Some(action) = target.filter(|a| matches!(a, Action::Point(_)) || self.hit(point) == Some(*a)) {
@@ -1325,9 +1408,10 @@ impl App {
     }
 
     /// The slider doesn't go away from under the mouse.
-    fn keep_peek(&self) {
+    fn keep_peek(&mut self) {
         if self.page.slim() {
-            self.set_timer(TIMER_PEEK, PEEK_STAYS_MS);
+            self.peek_until = Instant::now() + PEEK_STAYS;
+            self.set_timer(TIMER_PEEK, PEEK_LOOKS_MS);
         }
     }
 
@@ -1337,14 +1421,21 @@ impl App {
             return;
         }
         let (mut mouse, mut window) = (POINT::default(), RECT::default());
-        let inside = unsafe {
-            GetCursorPos(&mut mouse).is_ok()
-                && GetWindowRect(self.flyout, &mut window).is_ok()
-                && (window.left..window.right).contains(&mouse.x)
-                && (window.top..window.bottom).contains(&mouse.y)
-        };
+        let known = unsafe { GetCursorPos(&mut mouse).is_ok() && GetWindowRect(self.flyout, &mut window).is_ok() };
         // Windows will tell when it leaves.
-        if !inside && self.captured.is_none() {
+        if self.captured.is_some() || known && around(window, mouse, 0) {
+            return;
+        }
+        let margin = (NEAR * self.home.map_or(1.0, |b| b.scale)) as i32;
+        let mut icons = RECT::default();
+        if let Some(cover) = &self.cover {
+            let _ = unsafe { GetWindowRect(cover.window, &mut icons) };
+        }
+        let near = known && (around(window, mouse, margin) || around(icons, mouse, margin));
+        let left = self.peek_until.saturating_duration_since(Instant::now()).as_millis() as u32;
+        if near && left > 0 {
+            self.set_timer(TIMER_PEEK, left.min(PEEK_LOOKS_MS));
+        } else {
             self.close();
         }
     }
@@ -1360,11 +1451,10 @@ impl App {
             (VK_ESCAPE, _) => self.close(),
             (VK_LEFT | VK_RIGHT, Some(focus)) if focus.slides() => self.step(focus, side),
             (VK_LEFT | VK_RIGHT, Some(Action::Edit(kind))) if self.store.settings.buttons.contains(&kind) => {
-                let s = &mut self.store.settings;
-                let at = s.buttons.iter().position(|k| *k == kind).unwrap_or(0);
-                s.carry(kind, at.saturating_add_signed(side as isize));
-                self.store.save();
-                self.stale = true;
+                self.rearrange(|s| {
+                    let at = s.buttons.iter().position(|k| *k == kind).unwrap_or(0);
+                    s.carry(kind, at.saturating_add_signed(side as isize));
+                });
             }
             (VK_DELETE, Some(Action::Point(i))) => self.remove_point(i),
             (VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN, Some(Action::Point(i))) => {
@@ -1401,6 +1491,8 @@ impl App {
     fn speak(&mut self) {
         let tag = self.store.settings.lang().tag;
         if self.gfx.tag != tag {
+            // The frame in the old language is about to go away.
+            self.compare();
             self.gfx.tag = tag;
             self.gfx.forget();
             if self.canvas.take().is_some() {
@@ -1468,6 +1560,13 @@ fn track_leave(window: HWND) {
         dwHoverTime: 0,
     };
     let _ = unsafe { TrackMouseEvent(&mut track) };
+}
+
+/// Whether a point is inside or not farther than `margin` from it.
+fn around(r: RECT, at: POINT, margin: i32) -> bool {
+    let empty = r.left >= r.right || r.top >= r.bottom;
+    let within = |from: i32, to: i32, v: i32| (from - margin..to + margin).contains(&v);
+    !empty && within(r.left, r.right, at.x) && within(r.top, r.bottom, at.y)
 }
 
 /// How far the wheel has turned.
@@ -1549,4 +1648,18 @@ unsafe extern "system" fn flyout_proc(window: HWND, msg: u32, wparam: WPARAM, lp
         _ => {}
     }
     unsafe { DefWindowProcW(window, msg, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn near_is_near() {
+        let r = RECT { left: 100, top: 100, right: 200, bottom: 150 };
+        let at = |x, y, margin| around(r, POINT { x, y }, margin);
+        assert!(at(100, 100, 0) && at(80, 160, 32));
+        assert!(!at(200, 100, 0) && !at(60, 120, 32) && !at(150, 200, 32));
+        assert!(!around(RECT::default(), POINT::default(), 32));
+    }
 }

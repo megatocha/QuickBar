@@ -16,7 +16,9 @@ use quickbar::network::{Network, Reach};
 use quickbar::screens::{Dial, Screen};
 use quickbar::settings::{Kind, Settings};
 use quickbar::tray::Zone;
-use quickbar::ui::{self, Action, Change, Charge, Flag, Held, Hit, Patch, Pointer, Sheet, Sign, State, Veil};
+use quickbar::ui::{
+    self, Action, Change, Charge, Desk, Flag, Held, Hit, Patch, Pointer, Sheet, Sign, Speaker, State, Veil,
+};
 use shared::{Picture, save};
 use std::path::Path;
 use std::sync::Arc;
@@ -183,6 +185,7 @@ impl World {
             bluetooth: &self.bluetooth,
             level: self.sound.volume.map_or(0.0, |v| v.level),
             microphone: self.sound.microphone.map_or(0.0, |v| v.level),
+            apps: &[],
             monitors: self.monitors.list(),
             own: 0,
             charge: self.charge,
@@ -192,6 +195,7 @@ impl World {
             on: &self.flags,
             held: Held::default(),
             carried: None,
+            desk: None,
         }
     }
 }
@@ -210,7 +214,10 @@ fn veil(gfx: &Gfx, theme: &Theme, blur: u32, (hover, sun, silence): (f32, f32, f
             Some(Patch { sign: Sign::Sun(0.0), seen: sun, icon: zone(4.0, 28.0), behind }),
             Some(Patch { sign: Sign::Silence, seen: silence, icon: zone(32.0, 56.0), behind }),
         ];
-        ui::veil(c, theme, Veil { hover, press: 0.0, patches });
+        let speaker = Speaker::new(&std::array::from_fn(|i| {
+            [Flag::Louder, Flag::Loudest].iter().any(|flag| flag.index() == i) as u8 as f32
+        }));
+        ui::veil(c, theme, Veil { hover, press: 0.0, patches, sound: zone(32.0, 56.0), speaker });
     });
     c
 }
@@ -251,8 +258,8 @@ fn main() -> windows::core::Result<()> {
     let bare = with(&|w| {
         w.track = None;
         w.settings.captions = false;
-        w.settings.accent = true;
         w.flags = [0.0; Flag::COUNT];
+        w.flags[Flag::Accent.index()] = 1.0;
         w.flags[Flag::Muted.index()] = 1.0;
         w.network = Network::default();
         w.bluetooth.on = Some(false);
@@ -264,6 +271,7 @@ fn main() -> windows::core::Result<()> {
         w.monitors = monitors(&[("DELL U2723QE", Some(72.0)), ("LG ULTRAGEAR", Some(40.0)), ("HP 24es", Some(5.0))]);
         w.charge = Charge::HandUntil(18 * 60);
         w.flags = [1.0; Flag::COUNT];
+        w.flags[Flag::Accent.index()] = 0.0;
         w.flags[Flag::Playing.index()] = 0.0;
         w.sound.volume = Some(Volume { level: 100.0, muted: true });
         w.network = Network { name: "Ethernet 2".into(), reach: Reach::Local, bars: None, wifi: None };
@@ -334,9 +342,22 @@ fn main() -> windows::core::Result<()> {
         all.push(("sound".into(), draw(ui::sound_height(&s), none, &|c, sheet| ui::sound_page(c, sheet, &s))));
         all.push(("devices".into(), draw(ui::devices_height(&s), none, &|c, sheet| ui::devices_page(c, sheet, &s))));
         all.push(("settings".into(), draw(ui::SETTINGS_HEIGHT, none, &|c, sheet| ui::settings_page(c, sheet, &s))));
+        // The mark on its way to the other option.
+        let mut flags = whole.flags;
+        flags[Flag::Accent.index()] = 0.5;
+        let half = State { on: &flags, ..s };
+        let page = draw(ui::SETTINGS_HEIGHT, none, &|c, sheet| ui::settings_page(c, sheet, &half));
+        all.push(("settings-half".into(), page));
         let height = ui::buttons_page_height(s.settings);
         let carried = State { carried: Some((Kind::Night, (190.0, 118.0))), ..s };
         all.push(("buttons".into(), draw(height, none, &|c, sheet| ui::buttons_page(c, sheet, &carried))));
+        // A button leaves the window, and the rest take its place.
+        let mut less = whole.settings.clone();
+        less.switch(less.buttons[1]);
+        let from = Desk::new(s.settings);
+        let moving = State { settings: &less, desk: Some((&from, 0.5)), ..s };
+        let height = ui::buttons_page_height(&less);
+        all.push(("buttons-half".into(), draw(height, none, &|c, sheet| ui::buttons_page(c, sheet, &moving))));
         all.push((
             "languages".into(),
             draw(ui::languages_height(), none, &|c, sheet| ui::languages_page(c, sheet, &s)),

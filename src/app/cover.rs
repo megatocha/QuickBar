@@ -45,7 +45,7 @@ pub(super) struct Cover {
     /// The colors of the taskbar on both sides of the network icon and of the sound icon.
     behind: Option<[[Color; 2]; 2]>,
     /// What it shows now, to draw only what has changed.
-    drawn: Option<[f32; 5]>,
+    drawn: Option<([f32; 5], ui::Speaker)>,
 }
 
 impl Drop for Cover {
@@ -169,6 +169,7 @@ impl App {
         let level = self.sunny().filter(|_| online).and_then(|i| self.lights.monitors.list()[i].face());
         let silent = self.sound.volume.is_some_and(|v| v.silent() && !v.muted);
         let opened = self.whole();
+        let speaker = ui::Speaker::new(&self.flags.map(|t| t.value()));
         let Some(cover) = &mut self.cover else { return };
         let (Some(canvas), Some(icons)) = (&mut cover.canvas, cover.icons) else { return };
         let known = cover.behind.is_some();
@@ -184,21 +185,20 @@ impl App {
             cover.hover.go(0.0, LEAVE_MS);
         }
         let now = [cover.hover, cover.press, cover.sun, cover.low, cover.silence].map(|t| t.value());
-        if cover.drawn == Some(now) {
+        if cover.drawn == Some((now, speaker)) {
             return;
         }
-        cover.drawn = Some(now);
+        cover.drawn = Some((now, speaker));
         let [hover, press, sun, low, silence] = now;
+        let here = |icon: Zone| Zone { start: icon.start - cover.start, end: icon.end - cover.start };
         let patch = |sign, seen, icon: Option<Zone>, side: usize| {
-            let (icon, behind) = (icon?, cover.behind?[side]);
-            let icon = Zone { start: icon.start - cover.start, end: icon.end - cover.start };
-            Some(Patch { sign, seen, icon, behind })
+            Some(Patch { sign, seen, icon: here(icon?), behind: cover.behind?[side] })
         };
         let patches =
             [patch(Sign::Sun(low), sun, icons.network, 0), patch(Sign::Silence, silence, Some(icons.sound), 1)];
         // The mouse goes through what is fully transparent, so there is always a little of something.
         canvas.paint(Color::hex(0x000000, 1.5 / 255.0), |c| {
-            ui::veil(c, &self.theme, Veil { hover, press, patches });
+            ui::veil(c, &self.theme, Veil { hover, press, patches, sound: here(icons.sound), speaker });
         });
         let _ = canvas.present_layered(cover.window);
     }
@@ -251,8 +251,9 @@ impl App {
 fn beside(cover: &Cover, icon: Zone) -> Option<[Color; 2]> {
     let (origin, unit) = (cover.bar.rect.left, cover.bar.scale);
     let side = (2.0 * unit).round() as i32;
-    let (w, h) = (icon.end - icon.start, (16.0 * unit) as i32);
-    let (x, y) = (origin + icon.start, (cover.bar.rect.top + cover.bar.rect.bottom - h) / 2);
+    // Right outside of the icon: inside lies our own patch, and it would see its old color.
+    let (w, h) = (icon.end - icon.start + 2 * side, (16.0 * unit) as i32);
+    let (x, y) = (origin + icon.start - side, (cover.bar.rect.top + cover.bar.rect.bottom - h) / 2);
     let ours = |x| unsafe { WindowFromPoint(POINT { x, y: y + h / 2 }) } == cover.window;
     if !ours(x) || !ours(x + w - 1) {
         return None;
@@ -328,6 +329,8 @@ pub(super) fn attach(bar: Taskbar) -> Option<Cover> {
             ),
             hook(EVENT_SYSTEM_FOREGROUND, on_behind, 0, 0),
             hook(EVENT_SYSTEM_MOVESIZEEND, on_behind, 0, 0),
+            // Another tab or another page.
+            hook(EVENT_OBJECT_NAMECHANGE, on_behind, 0, 0),
         ]
     };
     Some(Cover {
@@ -361,7 +364,11 @@ unsafe extern "system" fn on_moved(_: HWINEVENTHOOK, _: u32, window: HWND, objec
     });
 }
 
-unsafe extern "system" fn on_behind(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+unsafe extern "system" fn on_behind(_: HWINEVENTHOOK, event: u32, window: HWND, object: i32, _: i32, _: u32, _: u32) {
+    // Names change all the time, only the title of the window in front matters.
+    if event == EVENT_OBJECT_NAMECHANGE && (object != OBJID_WINDOW.0 || window != unsafe { GetForegroundWindow() }) {
+        return;
+    }
     with(|app| {
         let _ = unsafe { PostMessageW(Some(app.hub), WM_BEHIND, WPARAM(0), LPARAM(0)) };
     });
@@ -388,6 +395,10 @@ unsafe extern "system" fn cover_proc(window: HWND, msg: u32, wparam: WPARAM, lpa
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_MOUSEMOVE => {
             return on_cover(&|app, _| {
+                // The last chance before the highlight: the person looks here now.
+                if app.cover.as_ref().is_some_and(|c| !c.inside) {
+                    app.look_behind();
+                }
                 let Some(cover) = &mut app.cover else { return };
                 cover.touch(true, cover.pressed);
                 if !std::mem::replace(&mut cover.inside, true) {
