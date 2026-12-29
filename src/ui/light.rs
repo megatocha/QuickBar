@@ -144,6 +144,7 @@ pub(super) fn slider(p: &mut Page, s: &State, i: usize, y: f32) {
             muted: (monitor.state == Talk::Asking) as u8 as f32,
             accent: s.on(Flag::Accent),
             held: s.held,
+            fine: s.settings.way == Way::Buttons,
             action: Action::Light(i),
             mute: Action::Sun(i),
         },

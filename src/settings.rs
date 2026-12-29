@@ -1,5 +1,6 @@
 //! Settings and the last brightness of every monitor, in `%APPDATA%\QuickBar\QuickBar.ini`.
 
+use crate::hand::Way;
 use crate::lang::Lang;
 use crate::schedule::Curve;
 use std::fmt::Write;
@@ -57,6 +58,8 @@ pub struct Settings {
     /// Sliders in the accent color of Windows and not in the color of the text.
     pub accent: bool,
     pub step: u32,
+    /// An experiment, see `hand`.
+    pub way: Way,
     /// What opens the window.
     pub keys: bool,
     pub tray: bool,
@@ -80,6 +83,7 @@ impl Default for Settings {
             microphone: false,
             accent: false,
             step: 5,
+            way: Way::Direct,
             keys: true,
             tray: true,
             light: true,
@@ -180,6 +184,7 @@ impl Store {
         line("microphone", yes(s.microphone));
         line("accent", yes(s.accent));
         line("step", &s.step.to_string());
+        line("way", &(s.way as u8).to_string());
         line("win_a", yes(s.keys));
         line("tray", yes(s.tray));
         line("brightness", yes(s.light));
@@ -236,6 +241,7 @@ fn parse(text: &str) -> (Settings, Vec<Memory>) {
             "microphone" => s.microphone = yes(s.microphone),
             "accent" => s.accent = yes(s.accent),
             "step" => s.step = value.parse().ok().filter(|v| STEPS.contains(v)).unwrap_or(s.step),
+            "way" => s.way = value.parse().ok().and_then(|i: usize| Way::ALL.get(i).copied()).unwrap_or(s.way),
             "win_a" => s.keys = yes(s.keys),
             "tray" => s.tray = yes(s.tray),
             "brightness" => s.light = yes(s.light),
@@ -268,6 +274,7 @@ mod tests {
             microphone: true,
             accent: true,
             step: 2,
+            way: Way::Loupe,
             keys: false,
             tray: false,
             light: false,

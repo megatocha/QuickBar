@@ -6,6 +6,7 @@ pub use light::*;
 
 use crate::audio::{self, Form, Sound};
 use crate::bluetooth::{Bluetooth, Kind as DeviceKind, Link};
+use crate::hand::Way;
 use crate::icons;
 use crate::lang::{Lang, fill};
 use crate::media::Track;
@@ -153,6 +154,10 @@ pub enum Action {
     Microphone,
     Captions,
     Accent(bool),
+    /// The ways to move a slider.
+    Way(Way),
+    /// One percent up or down.
+    Finer(Knob, bool),
     SmallerStep,
     LargerStep,
     Keys,
@@ -178,6 +183,35 @@ impl Action {
     /// It follows the mouse while it is held.
     pub fn slides(self) -> bool {
         matches!(self, Self::Level | Self::MicrophoneLevel | Self::App(_) | Self::Light(_) | Self::Seek)
+    }
+}
+
+/// The sliders with a level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Knob {
+    Level,
+    Microphone,
+    App(usize),
+    Light(usize),
+}
+
+impl Knob {
+    pub fn slider(self) -> Action {
+        match self {
+            Self::Level => Action::Level,
+            Self::Microphone => Action::MicrophoneLevel,
+            Self::App(i) => Action::App(i),
+            Self::Light(i) => Action::Light(i),
+        }
+    }
+
+    fn of(slider: Action) -> Self {
+        match slider {
+            Action::MicrophoneLevel => Self::Microphone,
+            Action::App(i) => Self::App(i),
+            Action::Light(i) => Self::Light(i),
+            _ => Self::Level,
+        }
     }
 }
 
@@ -273,6 +307,9 @@ pub struct Held {
     pub grip: f32,
     /// From -1 to 1: pulled over the edge.
     pub pull: f32,
+    /// From 0 to 1: how much the loupe is open, and what it shows.
+    pub loupe: f32,
+    pub window: (f32, f32),
 }
 
 /// What the window tells about.
@@ -543,7 +580,12 @@ impl<'a> Page<'a> {
         let (color, on_color) = ink(t, s.accent);
         // A muted one keeps its level, only pale.
         let color = color.mix(Color(color.0, color.1, color.2, 0.45), s.muted);
-        let part = Rect { w: shape.h + (shape.w - shape.h) * (s.level / 100.0).clamp(0.0, 1.0), ..shape };
+        // Under the loupe a piece of it takes the whole width.
+        let loupe = if held { s.held.loupe } else { 0.0 };
+        let (from, to) = (s.held.window.0 * loupe, 100.0 + (s.held.window.1 - 100.0) * loupe);
+        let along = |level: f32| shape.x + shape.h / 2.0 + (shape.w - shape.h) * (level - from) / (to - from);
+        let end = (along(s.level) + shape.h / 2.0).clamp(shape.x + shape.h, shape.x + shape.w);
+        let part = Rect { w: end - shape.x, ..shape };
         self.c.fill(part, shape.h / 2.0, color);
         if contrast(t) {
             self.c.stroke(shape, shape.h / 2.0, 1.0, t.line);
@@ -574,18 +616,49 @@ impl<'a> Page<'a> {
             Icon::Sun(level) => icons::sun(self.c, (r.x + radius, middle), r.h * 0.56, level / 100.0, on_color),
         }
         let number = self.lang.percentage(s.level);
-        let room = r.w - r.h - 14.0 - 12.0 - self.c.measure(&number, SMALL);
+        let knob = Knob::of(s.action);
+        let steps = [(false, glyph::MINUS, r.x + r.w - 50.0), (true, glyph::PLUS, r.x + r.w - 21.0)];
+        let mut shown = 0.0f32;
+        if s.fine {
+            for action in [s.action, s.mute, Action::Finer(knob, false), Action::Finer(knob, true)] {
+                shown = shown.max(self.lit(action).0);
+            }
+        }
+        // The number makes room for the buttons.
+        let aside = 14.0 + 56.0 * shown;
+        let room = r.w - r.h - aside - 12.0 - self.c.measure(&number, SMALL);
+        let presses = steps.map(|(more, ..)| self.lit(Action::Finer(knob, more)));
         let name = shortened(self.c.gfx(), s.name, SMALL, room).into_owned();
         // The texts are half on the filled part and half beside it, and each half needs its own color.
-        let end = part.x + part.w;
         for (clip, color) in [
             (Rect { w: part.w, ..shape }, on_color),
             (Rect { x: end, w: (shape.x + shape.w - end).max(0.0), ..shape }, t.text),
         ] {
             self.c.clipped(clip, |c| {
                 c.text(&name, SMALL, r.x + r.h, middle, Align::Left, color);
-                c.text(&number, SMALL, r.x + r.w - 14.0, middle, Align::Right, color);
+                c.text(&number, SMALL, r.x + r.w - aside, middle, Align::Right, color);
+                if shown > 0.0 {
+                    for ((_, icon, x), (hover, press)) in steps.into_iter().zip(presses) {
+                        let size = 13.0 - GIVE * press;
+                        let circle = Rect::new(x - size, middle - size, 2.0 * size, 2.0 * size);
+                        c.fill(circle, size, color.fade((0.10 + 0.12 * hover) * shown));
+                        c.text(icon, Font::icon(12.0), x, middle, Align::Center, color.fade(shown));
+                    }
+                }
+                if loupe > 0.0 {
+                    for level in from.ceil().max(0.0) as i32..=to.floor().min(100.0) as i32 {
+                        let tall = if level % 5 == 0 { 9.0 } else { 5.0 };
+                        let tick = Rect::new(c.snap(along(level as f32)), shape.y + shape.h - tall, 1.0, tall);
+                        c.fill(tick, 0.0, color.fade(0.55 * loupe));
+                    }
+                }
             });
+        }
+        if s.fine {
+            for (more, _, x) in steps {
+                let rect = Rect::new(x - 14.5, r.y, 29.0, r.h);
+                self.hits.push(Hit { rect, action: Action::Finer(knob, more) });
+            }
         }
         self.focus(shape, shape.h / 2.0, s.action);
     }
@@ -607,6 +680,8 @@ struct Slide<'a> {
     /// From 0 to 1: the color of Windows.
     accent: f32,
     held: Held,
+    /// Has buttons for one percent.
+    fine: bool,
     action: Action,
     mute: Action,
 }
@@ -658,6 +733,11 @@ pub fn level_at(action: Action, x: f32) -> (f32, f32) {
         Action::App(_) => along(x, PAD, INNER, APP),
         _ => along(x, PAD, INNER, SLIDER),
     }
+}
+
+/// How many units there are between 0 and 100.
+pub fn span(action: Action) -> f32 {
+    INNER - if let Action::App(_) = action { APP } else { SLIDER }
 }
 
 /// Rubber: the farther it is pulled, the less it gives.
@@ -796,6 +876,7 @@ fn volume(p: &mut Page, s: &State, y: f32) {
             muted: s.on(Flag::Muted),
             accent: s.on(Flag::Accent),
             held: s.held,
+            fine: s.settings.way == Way::Buttons,
             action: Action::Level,
             mute: Action::Mute,
         },
@@ -818,6 +899,7 @@ fn microphone(p: &mut Page, s: &State, y: f32) {
             muted,
             accent: s.on(Flag::Accent),
             held: s.held,
+            fine: s.settings.way == Way::Buttons,
             action: Action::MicrophoneLevel,
             mute: Action::MuteMicrophone,
         },
@@ -1126,6 +1208,7 @@ fn program(p: &mut Page, s: &State, i: usize, app: &audio::App, y: f32) {
             muted: app.volume.silent() as u8 as f32,
             accent: s.on(Flag::Accent),
             held: s.held,
+            fine: s.settings.way == Way::Buttons,
             action: Action::App(i),
             mute: Action::MuteApp(i),
         },
@@ -1203,7 +1286,7 @@ pub fn devices_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
 
 // ---------------------------------------------------------------- settings
 
-pub const SETTINGS_HEIGHT: f32 = HEADER + 10.0 * STEP + 8.0 + FOOTER;
+pub const SETTINGS_HEIGHT: f32 = HEADER + 12.0 * STEP + 8.0 + FOOTER;
 
 pub fn settings_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
     let (t, lang) = (sheet.theme, sheet.lang);
@@ -1241,6 +1324,29 @@ pub fn settings_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
     p.icon_button(glyph::MINUS, (RIGHT - 82.0, row(6)), Action::SmallerStep, dim(step > STEPS[0]));
     p.c.text(&lang.percentage(step as f32), SMALL, RIGHT - 45.0, row(6), Align::Center, t.text);
     p.icon_button(glyph::PLUS, (RIGHT - 8.0, row(6)), Action::LargerStep, dim(step < STEPS[STEPS.len() - 1]));
+
+    // Only for the experiment, so it speaks one language.
+    name(&mut p, 10, "Ползунок (проба)");
+    let mut x = RIGHT;
+    for (i, way) in Way::ALL.into_iter().enumerate().rev() {
+        let text = if i == 0 { "Было".into() } else { i.to_string() };
+        let wide = if i == 0 { 50.0 } else { 26.0 };
+        let r = Rect::new(x - wide, row(10) - 13.0, wide, 26.0);
+        let on = s.settings.way == way;
+        p.c.fill(r, 13.0, if on { t.accent } else { off(t) });
+        p.button(r, 13.0, Action::Way(way));
+        let color = if on { t.on_accent } else { t.text };
+        p.c.text(&text, SMALL, r.x + wide / 2.0, row(10), Align::Center, color);
+        x -= wide + 5.0;
+    }
+    let about = match s.settings.way {
+        Way::Direct => "Ползунок всегда ровно под курсором",
+        Way::Slow => "Медленно ведёте: точнее, быстро: как обычно",
+        Way::Away => "Зажмите и отведите курсор вверх: точнее",
+        Way::Loupe => "Зажмите и замрите: откроется шкала по 1%",
+        Way::Buttons => "Кнопки − и + на ползунке, колесо над ним по 1%",
+    };
+    p.c.text(about, CAPTION, MARGIN, row(11) - 6.0, Align::Left, t.muted);
 
     p.footer_link(lang.quit, Action::Quit);
     p.hits

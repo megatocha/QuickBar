@@ -9,6 +9,7 @@ use barkit::gfx::{Align, Canvas, Color, Font, Gfx, Image, Rect};
 use barkit::theme::Theme;
 use quickbar::audio::{App, Device as Output, Form, Sound, Volume};
 use quickbar::bluetooth::{Bluetooth, Device, Kind as DeviceKind, Link};
+use quickbar::hand::Way;
 use quickbar::lang::Lang;
 use quickbar::media::{Cover, Track};
 use quickbar::monitors::Monitors;
@@ -17,7 +18,7 @@ use quickbar::screens::{Dial, Screen};
 use quickbar::settings::{Kind, Settings};
 use quickbar::tray::Zone;
 use quickbar::ui::{
-    self, Action, Change, Charge, Desk, Flag, Held, Hit, Patch, Pointer, Sheet, Sign, Speaker, State, Veil,
+    self, Action, Change, Charge, Desk, Flag, Held, Hit, Knob, Patch, Pointer, Sheet, Sign, Speaker, State, Veil,
 };
 use shared::{Picture, save};
 use std::path::Path;
@@ -330,8 +331,23 @@ fn main() -> windows::core::Result<()> {
         }
         let s = whole.state();
         all.push(("peek".into(), draw(ui::PEEK, none, &|c, sheet| ui::peek_page(c, sheet, &s))));
-        let held = State { held: Held { action: Some(Action::Level), grip: 1.0, pull: 0.8 }, level: 100.0, ..s };
+        let held = State {
+            held: Held { action: Some(Action::Level), grip: 1.0, pull: 0.8, ..Held::default() },
+            level: 100.0,
+            ..s
+        };
         all.push(("pulled".into(), draw(ui::PEEK, none, &|c, sheet| ui::peek_page(c, sheet, &held))));
+        let window = (61.0, 85.0);
+        let held = Held { action: Some(Action::Level), grip: 1.0, loupe: 1.0, window, ..Held::default() };
+        let loupe = State { held, ..s };
+        all.push(("loupe".into(), draw(ui::PEEK, none, &|c, sheet| ui::peek_page(c, sheet, &loupe))));
+        for level in [64.0, 97.0] {
+            let settings = Settings { way: Way::Buttons, ..whole.settings.clone() };
+            let fine = State { settings: &settings, level, ..s };
+            let over = Pointer { hover: Some(Action::Finer(Knob::Level, true)), ..none };
+            let page = draw(ui::PEEK, over, &|c, sheet| ui::peek_page(c, sheet, &fine));
+            all.push((format!("fine-{level}"), page));
+        }
         let focus = Pointer { hover: Some(Action::Networks), pressed: false, focus: Some(Action::Mute) };
         all.push(("focus".into(), draw(ui::main_height(&s), focus, &|c, sheet| ui::main_page(c, sheet, &s))));
         // The track in the middle of a change, with a button pressed.

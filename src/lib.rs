@@ -5,6 +5,7 @@ pub mod audio;
 pub mod bluetooth;
 pub mod ddc;
 pub mod exe;
+pub mod hand;
 pub mod icons;
 pub mod keys;
 pub mod lang;

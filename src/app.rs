@@ -7,6 +7,7 @@ mod light;
 
 use crate::audio::{self, Audio, Sound, stepped};
 use crate::bluetooth::{self, Bluetooth, Link, Radios};
+use crate::hand::{Hand, Place, Way};
 use crate::keys::{self, Keys};
 use crate::media::{self, Media, Track};
 use crate::network::{self, Network, Networks};
@@ -59,6 +60,14 @@ const TIMER_SECOND: usize = 3;
 const TIMER_SCHEDULE: usize = 4;
 const TIMER_BEHIND: usize = 5;
 const TIMER_LOOK: usize = 6;
+const TIMER_LOUPE: usize = 7;
+const TIMER_REPEAT: usize = 8;
+
+/// The mouse has to stand still this long for the loupe.
+const LOUPE_MS: u32 = 350;
+/// A held button repeats after the first time and then this often.
+const HOLD_MS: u32 = 400;
+const REPEAT_MS: u32 = 60;
 
 /// How long the slider stays after the last turn of the wheel.
 const PEEK_STAYS: Duration = Duration::from_millis(1_200);
@@ -218,6 +227,11 @@ struct App {
     held: Option<Action>,
     grip: Tween,
     pull: Tween,
+    hand: Option<Hand>,
+    loupe: Tween,
+    window: (f32, f32),
+    /// The button for one percent has worked already while it was held.
+    repeated: bool,
     /// Where the track goes once it is let go, in seconds.
     seeking: Option<f64>,
     /// Where the mouse went down.
@@ -332,6 +346,10 @@ pub fn run(store: Store) -> Result<()> {
             held: None,
             grip: still,
             pull: still,
+            hand: None,
+            loupe: still,
+            window: (0.0, 100.0),
+            repeated: false,
             seeking: None,
             pulled_from: None,
             carried: None,
@@ -779,7 +797,13 @@ impl App {
             tell: shell::time_of_day,
             room: self.room(),
             on: &[0.0; Flag::COUNT],
-            held: Held { action: self.held, grip: self.grip.value(), pull: self.pull.value() },
+            held: Held {
+                action: self.held,
+                grip: self.grip.value(),
+                pull: self.pull.value(),
+                loupe: self.loupe.value(),
+                window: self.window,
+            },
             carried: self.carried.filter(|c| c.moving).map(|c| (c.kind, c.at)),
             desk: self.desk.as_ref().map(|(from, done)| (from, done.value())),
         }
@@ -904,8 +928,17 @@ impl App {
     }
 
     fn moving(&self) -> Moving {
-        let page =
-            [self.turn, self.height, self.grip, self.pull, self.scroll, self.level, self.microphone, self.song.2];
+        let page = [
+            self.loupe,
+            self.turn,
+            self.height,
+            self.grip,
+            self.pull,
+            self.scroll,
+            self.level,
+            self.microphone,
+            self.song.2,
+        ];
         let glow = self.glow.iter().any(|(_, hover, press)| hover.running() || press.running());
         Moving {
             window: self.open.running(),
@@ -1035,6 +1068,11 @@ impl App {
             Action::Back => self.turn_page(self.parent()),
             Action::Resume => self.resume(),
             Action::Quit => return unsafe { PostQuitMessage(0) },
+            Action::Finer(knob, more) => {
+                if !std::mem::take(&mut self.repeated) {
+                    self.step_fine(knob.slider(), if more { 1 } else { -1 });
+                }
+            }
             _ => self.change(action),
         }
         self.sync_flags(TOGGLE_MS);
@@ -1113,6 +1151,7 @@ impl App {
             Action::Microphone => s.microphone = !s.microphone,
             Action::Captions => s.captions = !s.captions,
             Action::Accent(accent) => s.accent = accent,
+            Action::Way(way) => s.way = way,
             Action::LightSlider => s.light = !s.light,
             Action::Together => s.together = !s.together,
             Action::SunIcon => {
@@ -1203,6 +1242,18 @@ impl App {
             return;
         }
         let notches = self.turned(delta);
+        let over = match self.hit(point) {
+            Some(Action::Mute) => Some(Action::Level),
+            Some(Action::MuteMicrophone) => Some(Action::MicrophoneLevel),
+            Some(Action::MuteApp(i)) => Some(Action::App(i)),
+            Some(Action::Sun(i)) => Some(Action::Light(i)),
+            Some(Action::Finer(knob, _)) => Some(knob.slider()),
+            other => other.filter(|a| a.slides() && *a != Action::Seek),
+        };
+        if let Some(slider) = over.filter(|_| self.store.settings.way == Way::Buttons) {
+            self.step_fine(slider, notches);
+            return self.keep_peek();
+        }
         match self.hit(point) {
             Some(Action::MicrophoneLevel | Action::MuteMicrophone) => self.step(Action::MicrophoneLevel, notches),
             Some(Action::App(i) | Action::MuteApp(i)) => self.step(Action::App(i), notches),
@@ -1233,6 +1284,82 @@ impl App {
         };
         if let Some(now) = now {
             self.set_level(slider, stepped(now, by), WHEEL_MS);
+        }
+    }
+
+    fn level_of(&self, slider: Action) -> Option<f32> {
+        match slider {
+            Action::Level => self.sound.volume.map(|v| v.level),
+            Action::MicrophoneLevel => self.sound.microphone.map(|v| v.level),
+            Action::App(i) => self.sound.apps.get(i).map(|a| a.volume.level),
+            Action::Light(i) => self.lights.monitors.list().get(i).map(|m| m.level),
+            _ => None,
+        }
+    }
+
+    /// By whole percent.
+    fn step_fine(&mut self, slider: Action, by: i32) {
+        if let Some(level) = self.level_of(slider).filter(|_| by != 0) {
+            self.set_level(slider, (level.round() + by as f32).clamp(0.0, 100.0), WHEEL_MS);
+        }
+    }
+
+    /// The mouse holds a slider in one of the new ways.
+    fn guide(&mut self, slider: Action, point: (f32, f32), first: bool) {
+        let ((at, over), span) = (ui::level_at(slider, point.0), ui::span(slider));
+        let rect = self.hits.iter().find(|h| h.action == slider).map(|h| h.rect);
+        let away = rect.map_or(0.0, |r| (r.y - point.1).max(point.1 - r.y - r.h).max(0.0));
+        let place = Place { x: point.0, at, over, away };
+        let level = self.level_of(slider);
+        let hand = match &mut self.hand {
+            Some(hand) if !first => {
+                hand.moved(place, span);
+                hand
+            }
+            hand => hand.insert(Hand::new(self.store.settings.way, level.unwrap_or(at), place, span)),
+        };
+        let (level, closer) = (hand.level.round(), hand.window.is_some());
+        let moved = (hand.still - point.0).abs() > 3.0;
+        if self.store.settings.way == Way::Loupe && !closer && (first || moved) {
+            hand.still = point.0;
+            self.set_timer(TIMER_LOUPE, LOUPE_MS);
+        }
+        self.pull = Tween::at(if closer { 0.0 } else { ui::pull(over) });
+        self.set_level(
+            slider,
+            level,
+            if first {
+                WHEEL_MS
+            } else if closer {
+                70.0
+            } else {
+                0.0
+            },
+        );
+    }
+
+    /// The mouse stands still on a slider.
+    fn look_closer(&mut self) {
+        self.stop_timer(TIMER_LOUPE);
+        if let (Some(slider), Some(hand)) = (self.captured.filter(|a| a.slides()), &mut self.hand) {
+            hand.look_closer(ui::level_at(slider, hand.still).0);
+            if let Some(window) = hand.window {
+                self.window = window;
+                self.loupe = Tween::at(0.0);
+                self.loupe.go(1.0, PAGE_MS);
+            }
+            self.stale = true;
+        }
+    }
+
+    fn repeat(&mut self) {
+        match self.captured {
+            Some(Action::Finer(knob, more)) => {
+                self.repeated = true;
+                self.step_fine(knob.slider(), if more { 1 } else { -1 });
+                self.set_timer(TIMER_REPEAT, REPEAT_MS);
+            }
+            _ => self.stop_timer(TIMER_REPEAT),
         }
     }
 
@@ -1316,6 +1443,9 @@ impl App {
     /// Moves what is held with the mouse.
     fn drag(&mut self, point: (f32, f32), first: bool) {
         match self.captured {
+            Some(slider) if slider.slides() && slider != Action::Seek && self.store.settings.way != Way::Direct => {
+                self.guide(slider, point, first);
+            }
             Some(slider) if slider.slides() && slider != Action::Seek => {
                 let (level, over) = ui::level_at(slider, point.0);
                 self.pull = Tween::at(ui::pull(over));
@@ -1361,7 +1491,8 @@ impl App {
     }
 
     fn hold(&mut self, slider: Action) {
-        (self.captured, self.held) = (Some(slider), Some(slider));
+        (self.captured, self.held, self.hand) = (Some(slider), Some(slider), None);
+        self.loupe = Tween::at(0.0);
         self.grip.go(1.0, PRESS_MS);
     }
 
@@ -1371,6 +1502,10 @@ impl App {
         self.pulled_from = Some(point);
         match self.captured {
             Some(slider) if slider.slides() => self.hold(slider),
+            Some(Action::Finer(..)) => {
+                self.repeated = false;
+                self.set_timer(TIMER_REPEAT, HOLD_MS);
+            }
             // The new point is in the hand already.
             Some(Action::Chart) => {
                 self.captured = self.store.settings.curve.add(ui::chart_at(point)).map(Action::Point);
@@ -1388,6 +1523,10 @@ impl App {
     fn forget(&mut self) -> Option<Action> {
         self.grip.go(0.0, RELEASE_MS);
         self.pull.go(0.0, RELEASE_MS);
+        self.loupe.go(0.0, PAGE_MS);
+        self.hand = None;
+        self.stop_timer(TIMER_LOUPE);
+        self.stop_timer(TIMER_REPEAT);
         self.stale = true;
         self.captured.take()
     }
@@ -1540,6 +1679,8 @@ unsafe extern "system" fn hub_proc(window: HWND, msg: u32, wparam: WPARAM, lpara
             TIMER_SCHEDULE => app.tick(),
             TIMER_BEHIND => app.look_behind(),
             TIMER_LOOK => app.look_for_screens(),
+            TIMER_LOUPE => app.look_closer(),
+            TIMER_REPEAT => app.repeat(),
             _ => {}
         },
         WM_DEVICECHANGE => {
