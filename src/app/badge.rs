@@ -15,6 +15,9 @@ pub(super) struct Badge {
     press: Tween,
     pressed: bool,
     inside: bool,
+    /// The window in front while the mouse is over the letters. A click on anything inside the taskbar takes the focus
+    /// from it, whatever we answer to WM_MOUSEACTIVATE, and there would be nobody to change the language of.
+    front: HWND,
     drawn: Option<(f32, f32)>,
 }
 
@@ -32,6 +35,21 @@ impl Drop for Badge {
 impl Badge {
     pub fn moving(&self) -> bool {
         self.hover.running() || self.press.running()
+    }
+
+    fn remember_front(&mut self) {
+        let front = unsafe { GetForegroundWindow() };
+        if !front.is_invalid() && front != self.bar.window {
+            self.front = front;
+        }
+    }
+
+    fn give_focus_back(&self) {
+        unsafe {
+            if IsWindow(Some(self.front)).as_bool() && GetForegroundWindow() != self.front {
+                let _ = SetForegroundWindow(self.front);
+            }
+        }
     }
 }
 
@@ -76,6 +94,7 @@ fn attach(bar: Taskbar) -> Option<Badge> {
         press: still,
         pressed: false,
         inside: false,
+        front: HWND::default(),
         drawn,
     })
 }
@@ -150,7 +169,9 @@ unsafe extern "system" fn badge_proc(window: HWND, msg: u32, wparam: WPARAM, lpa
         WM_MOUSEMOVE => {
             track_leave(window);
             return on_badge(&|app| {
-                let pressed = app.badge.as_ref().is_some_and(|b| b.pressed);
+                let Some(badge) = &mut app.badge else { return };
+                let pressed = badge.pressed;
+                badge.remember_front();
                 touch(app, true, pressed);
             });
         }
@@ -160,7 +181,12 @@ unsafe extern "system" fn badge_proc(window: HWND, msg: u32, wparam: WPARAM, lpa
                 app.wait_for_mouse();
             });
         }
-        WM_LBUTTONDOWN => return on_badge(&|app| _ = touch(app, true, true)),
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+            return on_badge(&|app| {
+                app.badge.iter().for_each(Badge::give_focus_back);
+                touch(app, true, msg == WM_LBUTTONDOWN);
+            });
+        }
         WM_LBUTTONUP => {
             return on_badge(&|app| {
                 if touch(app, true, false) {

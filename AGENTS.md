@@ -57,7 +57,7 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 - **The only requests to the network are updates**, in `update` of barkit, and with updates turned off there are none. Both READMEs promise that.
 - **An update must not be noticed.** The program restarts by itself only when nothing that lives in its memory is lost, see `try_restart`.
 - **The hook does nothing but look at the key.** While it thinks, the whole system waits.
-- **The strip with the languages never takes the focus.** The language changes in the window that has it, and Windows hands it on to the rest. A short press goes to the last language, and the tiles never change places.
+- **The strip with the languages never takes the focus.** The language changes in the window that has it, and Windows hands it on to the rest. A click inside the taskbar does take it, so the badge gives it back at once. A short press goes to the last language, and the tiles never change places.
 - **Nothing opens over a full screen.** A test that opens the window or presses keys first checks that no game or film is in front.
 - **Texts live only in `src/lang`.** A new line goes into every language file, and `every_language_fits` checks that they fit. The tone is formal and neutral.
 - **Keep logic apart from Windows.** What can be tested without a window goes to a source, `settings.rs` or `ui.rs`, with a test next to it.
@@ -69,4 +69,4 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 
 ## What nobody has checked yet
 
-The live window: Win+A, clicks on the icons, the lists of devices that open on the page with the sound, connecting headphones, night light, do not disturb, the sun on a taskbar with a battery, the buttons of the player: shuffle, repeat, speed, jumps, switching between players and bringing the window of a program to the front. Until now the reading of the system, the wheel over the icons, the pictures and the unit tests have been checked. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen.
+The live window: Win+A, clicks on the icons, the lists of devices that open on the page with the sound, connecting headphones, night light, do not disturb, the sun on a taskbar with a battery, the buttons of the player: shuffle, repeat, speed, jumps, switching between players and bringing the window of a program to the front. Until now the reading of the system, the wheel over the icons, the languages of the keyboard, the pictures and the unit tests have been checked. The languages were not checked in old consoles, in programs from the Store and with input methods like the Chinese one. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen.

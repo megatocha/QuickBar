@@ -43,6 +43,8 @@ pub(super) struct Strip {
     pub choice: Choice,
     pub pair: Option<Pair>,
     stage: Stage,
+    /// The numbers are for the keys: opened with the mouse, it has none until it closes.
+    numbers: bool,
     at: usize,
     changed: Option<Instant>,
     home: Option<(Taskbar, i32)>,
@@ -68,6 +70,7 @@ impl Strip {
             choice: Choice::new(recent),
             pair: Pair::current(),
             stage: Stage::Closed,
+            numbers: true,
             at: 0,
             changed: None,
             home: None,
@@ -110,11 +113,10 @@ impl Strip {
     }
 
     fn page(&self) -> ui::Strip<'_> {
-        let numbers = !matches!(self.stage, Stage::Loose);
         let room = self
             .home
             .map_or(ui::WIDTH, |(bar, _)| (bar.monitor.right - bar.monitor.left) as f32 / bar.scale - 2.0 * MARGIN);
-        ui::Strip { layouts: &self.choice.list, mark: self.mark.value(), numbers, room }
+        ui::Strip { layouts: &self.choice.list, mark: self.mark.value(), numbers: self.numbers, room }
     }
 
     fn drop_layer(&mut self) {
@@ -188,7 +190,7 @@ impl App {
         let now = self.strip.now();
         self.strip.choice.used(now);
         let to = if back { self.strip.choice.beside(now, true) } else { self.strip.choice.last(now) };
-        self.strip.stage = Stage::Held { holder, looks: 0 };
+        (self.strip.stage, self.strip.numbers) = (Stage::Held { holder, looks: 0 }, true);
         let home = bar_in_front().map(|bar| {
             let length = if bar.vertical() { bar.rect.bottom - bar.rect.top } else { bar.rect.right - bar.rect.left };
             (bar, length / 2)
@@ -205,7 +207,7 @@ impl App {
         self.strip.source.look();
         let now = self.strip.now();
         self.strip.choice.used(now);
-        self.strip.stage = Stage::Loose;
+        (self.strip.stage, self.strip.numbers) = (Stage::Loose, false);
         self.show_strip(self.badge_place(), now);
         // Of two there is nothing to choose from.
         if self.strip.choice.list.len() == 2 {

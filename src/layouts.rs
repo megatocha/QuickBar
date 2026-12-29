@@ -126,13 +126,21 @@ fn focused() -> HWND {
     }
 }
 
-/// The language of the window with the focus.
+/// The language of the window with the focus, zero if there is no such window: without this check Windows would tell
+/// the language of our own thread.
 pub fn current() -> isize {
-    unsafe { GetKeyboardLayout(GetWindowThreadProcessId(focused(), None)).0 as isize }
+    match unsafe { GetWindowThreadProcessId(focused(), None) } {
+        0 => 0,
+        thread => unsafe { GetKeyboardLayout(thread) }.0 as isize,
+    }
 }
 
 pub fn switch(handle: isize) {
-    let _ = unsafe { PostMessageW(Some(focused()), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(handle)) };
+    let window = focused();
+    if window.is_invalid() {
+        return;
+    }
+    let _ = unsafe { PostMessageW(Some(window), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(handle)) };
 }
 
 // ---------------------------------------------------------------- names
