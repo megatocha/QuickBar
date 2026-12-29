@@ -18,7 +18,7 @@ use crate::switches::{self, States, Switches};
 use crate::tray::Tray;
 use crate::ui::{self, Action, Flag, Held, Hit, Pointer};
 use barkit::anim::{self, Tween};
-use barkit::gfx::{Canvas, Gfx, Rect};
+use barkit::gfx::{Canvas, Gfx};
 use barkit::shell::{self, Edge, Taskbar};
 use barkit::startup::Startup;
 use barkit::theme::Theme;
@@ -220,11 +220,8 @@ struct App {
     /// The page that is leaving during the `turn`.
     before: Page,
     turn: Option<Turn>,
-    way: Way,
     /// The page is drawn as tall as it is going to be: while the window still grows to it, nothing on it moves.
     settled: bool,
-    /// The button that opens the deeper of the two pages, on the canvas.
-    opener: Rect,
     /// The page of the brightness opens from two others, this is the one to go back to.
     light_from: Page,
     /// The window grows and shrinks together with the pages.
@@ -353,9 +350,7 @@ pub fn run(store: Store) -> Result<()> {
             page: Page::Main,
             before: Page::Main,
             turn: None,
-            way: Way::Slide,
             settled: false,
-            opener: Rect::new(0.0, 0.0, 0.0, 0.0),
             light_from: Page::Main,
             height: still,
             size: (0, 0),
@@ -933,19 +928,10 @@ impl App {
         let height = if self.settled { whole(height) } else { shown };
         let mut hits = self.paint_page(&mut canvas, self.page, height);
         if let Some(turn) = self.turn.as_ref().filter(|t| t.running()) {
-            let deeper = self.page.depth() > self.before.depth();
-            let (upper, deep) = if deeper { (self.before, self.page) } else { (self.page, self.before) };
-            // The button is on the upper page, and only the page that comes tells where its buttons are.
-            if !deeper {
-                let opener = hits.iter().find(|h| h.action == deep.opener()).map(|h| h.rect);
-                self.opener = opener.map(|r| Rect { y: r.y + canvas.drop, ..r }).unwrap_or(self.opener);
-            }
             let place = turn::Place {
                 ground: self.sheet_theme().sheet,
                 height: if self.hangs() { canvas.height as f32 / canvas.scale } else { shown },
-                deeper: whole(self.height_of(deep)),
-                footer: if upper.footer() && deep.footer() && !self.hangs() { ui::FOOTER } else { 0.0 },
-                opener: self.opener,
+                footer: if self.before.footer() && self.page.footer() && !self.hangs() { ui::FOOTER } else { 0.0 },
             };
             turn.over(&mut canvas, &place);
         }
@@ -1350,15 +1336,6 @@ impl App {
         let Some(mut canvas) = self.canvas.take() else { return };
         // The last frame has everything that was melting or changing on it.
         self.fade = None;
-        let deeper = page.depth() > self.page.depth();
-        if deeper {
-            let opener = self.hits.iter().find(|h| h.action == page.opener()).map(|h| h.rect);
-            // Without a button on the page it grows from the middle.
-            let middle = Rect::new(ui::WIDTH / 2.0 - 60.0, self.height.value() / 2.0 - 30.0, 120.0, 60.0);
-            let up = if self.hangs() { 0.0 } else { (canvas.height - self.size.1) as f32 / canvas.scale };
-            let r = opener.unwrap_or(middle);
-            self.opener = Rect { y: r.y + up, ..r };
-        }
         if page == self.before && self.turning() {
             let height = (self.height_of(self.page) * canvas.scale).round() / canvas.scale;
             self.paint_page(&mut canvas, self.page, height);
@@ -1366,8 +1343,8 @@ impl App {
                 turn.reverse(&canvas);
             }
         } else {
-            let way = if page.slim() || self.page.slim() { Way::Melt } else { self.way };
-            self.turn = Some(Turn::new(way, deeper, &canvas));
+            let way = if page.slim() || self.page.slim() { Way::Melt } else { Way::Slide };
+            self.turn = Some(Turn::new(way, page.depth() > self.page.depth(), &canvas));
         }
         self.canvas = Some(canvas);
     }
