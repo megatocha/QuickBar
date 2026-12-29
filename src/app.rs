@@ -66,9 +66,6 @@ const TIMER_REPEAT: usize = 8;
 
 /// The mouse has to stand still this long for the loupe.
 const LOUPE_MS: u32 = 350;
-/// At its end the scale goes on this often, by one percent.
-const SCROLL_LOUPE_MS: u32 = 60;
-const LOUPE_STEP_MS: f32 = 70.0;
 /// A held button repeats after the first time and then this often.
 const HOLD_MS: u32 = 400;
 const REPEAT_MS: u32 = 60;
@@ -235,6 +232,10 @@ struct App {
     pull: Tween,
     hand: Option<Hand>,
     loupe: Tween,
+    /// The level under the loupe: there a part of a percent is seen.
+    exact: Tween,
+    /// When the scale went on the last time.
+    scrolled: Option<Instant>,
     window: (f32, f32),
     /// The button for one percent has worked already while it was held.
     repeated: bool,
@@ -354,6 +355,8 @@ pub fn run(store: Store) -> Result<()> {
             pull: still,
             hand: None,
             loupe: still,
+            exact: still,
+            scrolled: None,
             window: (0.0, 100.0),
             repeated: false,
             seeking: None,
@@ -821,6 +824,7 @@ impl App {
                 grip: self.grip.value(),
                 pull: self.pull.value(),
                 loupe: self.loupe.value(),
+                exact: self.exact.value(),
                 window: self.window,
             },
             carried: self.carried.filter(|c| c.moving).map(|c| (c.kind, c.at)),
@@ -966,6 +970,8 @@ impl App {
             page: self.canvas.is_some()
                 && (glow
                     || self.apps.iter().any(Tween::running)
+                    || self.exact.running()
+                    || self.hand.is_some_and(|h| h.at_edge())
                     || self.desk.iter().any(|d| d.1.running())
                     || self.fade.iter().any(|f| f.done.running())
                     || page.iter().chain(&self.flags).any(Tween::running)
@@ -976,6 +982,7 @@ impl App {
 
     /// Touches only what moves. What has just stopped gets one more frame, to end up exactly in its place.
     fn frame(&mut self) {
+        self.scroll_loupe();
         let now = self.moving();
         let before = std::mem::replace(&mut self.moving, now);
         let stale = std::mem::take(&mut self.stale);
@@ -1387,50 +1394,46 @@ impl App {
             }
             hand => hand.insert(Hand::new(level.unwrap_or(at), place, span)),
         };
-        let (level, closer) = (hand.level.round(), hand.window.is_some());
-        let waits = if closer {
-            hand.at_edge().then_some(SCROLL_LOUPE_MS)
-        } else if first || (hand.still - x).abs() > 3.0 {
+        let (exact, closer) = (hand.level, hand.window.is_some());
+        if !closer && (first || (hand.still - x).abs() > 3.0) {
             hand.still = x;
-            Some(LOUPE_MS)
-        } else {
-            None
-        };
-        if let Some(ms) = waits {
-            self.set_timer(TIMER_LOUPE, ms);
+            self.set_timer(TIMER_LOUPE, LOUPE_MS);
         }
+        self.exact = Tween::at(if closer { exact } else { exact.round() });
         self.pull = Tween::at(if closer { 0.0 } else { ui::pull(over) });
-        let ms = match (first, closer) {
-            (true, _) => WHEEL_MS,
-            (_, true) => LOUPE_STEP_MS,
-            _ => 0.0,
-        };
-        self.set_level(slider, level, ms);
+        self.set_level(slider, exact.round(), if first { WHEEL_MS } else { 0.0 });
     }
 
-    /// The mouse stands still on a slider, or at the end of what the loupe shows.
+    /// The mouse stands still on a slider.
     fn look_closer(&mut self) {
         self.stop_timer(TIMER_LOUPE);
-        let Some(slider) = self.captured.filter(|a| a.slides()) else { return };
-        let Some(hand) = &mut self.hand else { return };
-        let opened = hand.window.is_some();
-        if opened {
-            hand.scroll();
-        } else {
-            hand.look_closer();
+        let (Some(hand), true) = (&mut self.hand, self.captured.is_some_and(Action::slides)) else { return };
+        hand.look_closer();
+        self.exact = Tween::at(hand.level);
+        self.window = hand.window.unwrap_or(self.window);
+        self.loupe = Tween::at(0.0);
+        self.loupe.go(1.0, PAGE_MS);
+        self.stale = true;
+    }
+
+    /// The mouse waits at the end of what the loupe shows, and the scale goes on under it.
+    fn scroll_loupe(&mut self) {
+        let last = self.scrolled.take();
+        let (Some(slider), Some(hand)) = (self.captured, &mut self.hand) else { return };
+        if !hand.at_edge() {
+            return;
         }
-        let (level, more) = (hand.level.round(), hand.at_edge());
-        if let Some(window) = hand.window {
-            self.window = window;
+        let now = Instant::now();
+        // After a pause it goes on from where it was.
+        let ms = last.map_or(0.0, |last| (now - last).as_secs_f32() * 1000.0).min(50.0);
+        self.scrolled = Some(now);
+        hand.scroll(ms);
+        let (exact, window) = (hand.level, hand.window);
+        self.window = window.unwrap_or(self.window);
+        self.exact = Tween::at(exact);
+        if self.level_of(slider) != Some(exact.round()) {
+            self.set_level(slider, exact.round(), 0.0);
         }
-        if !opened {
-            self.loupe = Tween::at(0.0);
-            self.loupe.go(1.0, PAGE_MS);
-        }
-        if more {
-            self.set_timer(TIMER_LOUPE, SCROLL_LOUPE_MS);
-        }
-        self.set_level(slider, level, LOUPE_STEP_MS);
     }
 
     fn press_again(&mut self) {
@@ -1606,6 +1609,7 @@ impl App {
         self.grip.go(0.0, RELEASE_MS);
         self.pull.go(0.0, RELEASE_MS);
         self.loupe.go(0.0, PAGE_MS);
+        self.exact.go(self.exact.target().round(), PAGE_MS);
         self.hand = None;
         self.stop_timer(TIMER_LOUPE);
         self.stop_timer(TIMER_REPEAT);

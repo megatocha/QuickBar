@@ -342,6 +342,8 @@ pub struct Held {
     pub pull: f32,
     /// From 0 to 1: how much the loupe is open, and what it shows.
     pub loupe: f32,
+    /// The level under it, with a part of a percent.
+    pub exact: f32,
     pub window: (f32, f32),
 }
 
@@ -624,9 +626,14 @@ impl<'a> Page<'a> {
         // Under the loupe a piece of it takes the whole width.
         let (from, to) = (s.held.window.0 * loupe, 100.0 + (s.held.window.1 - 100.0) * loupe);
         let right = shape.x + shape.w;
+        // The scale moves by whole pixels, or its marks and numbers tremble against each other.
+        let unit = (shape.w - shape.h) / (to - from) * self.c.scale;
+        let shift = if loupe == 1.0 { (from * unit).round() / unit - from } else { 0.0 };
+        let (from, to) = (from + shift, to + shift);
+        let level = if loupe > 0.0 { s.held.exact + shift } else { s.level };
         // Where the filled part ends at this level.
         let along = |level: f32| shape.x + shape.h + (shape.w - shape.h) * (level - from) / (to - from);
-        let end = along(s.level).clamp(shape.x + shape.h, right);
+        let end = along(level).clamp(shape.x + shape.h, right);
         let part = Rect { w: end - shape.x, ..shape };
         let round = shape.h / 2.0;
         if loupe > 0.0 {
@@ -718,16 +725,15 @@ impl<'a> Page<'a> {
 /// A mark for every percent and a number for every fifth one.
 fn scale(c: &mut Canvas, r: Rect, levels: Range<f32>, along: &impl Fn(f32) -> f32, color: Color) {
     let (left, right) = (r.x + r.h + 1.0, r.x + r.w);
+    // At both ends they fade: there are the number and the round corner.
+    let seen = |x: f32, near: f32, far: f32| ((x - left - near).min(right - far - x) / 12.0).clamp(0.0, 1.0);
     for level in levels.start.ceil() as i32..=levels.end.floor() as i32 {
         let (x, fifth) = (along(level as f32), level % 5 == 0);
-        // The corners are round, there is no bottom to stand on.
-        if x < left || x > right - 9.0 {
-            continue;
-        }
         let tall = if fifth { 11.0 } else { 6.0 };
         let mark = Rect::new(c.snap(x - 0.5), r.y + r.h - tall, 1.0, tall);
-        c.fill(mark, 0.0, color.fade(if fifth { 0.9 } else { 0.45 }));
-        if fifth && x > left + 9.0 && x < right - 12.0 {
+        c.fill(mark, 0.0, color.fade(seen(x, -6.0, 6.0) * if fifth { 0.9 } else { 0.45 }));
+        if fifth {
+            let color = color.fade(seen(x, 6.0, 9.0));
             c.text(&level.to_string(), CAPTION, x, r.y + r.h / 2.0 - 4.0, Align::Center, color);
         }
     }

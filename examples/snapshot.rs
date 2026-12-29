@@ -376,7 +376,8 @@ fn main() -> windows::core::Result<()> {
             [(64.0, 49.0, 1.0), (64.0, 49.0, 0.5), (77.0, 61.0, 1.0), (99.0, 76.0, 1.0), (4.0, 0.0, 1.0)]
         {
             let window = (from, from + 24.0);
-            let held = Held { action: Some(Action::Level), grip: 1.0, loupe: seen, window, ..Held::default() };
+            let held =
+                Held { action: Some(Action::Level), grip: 1.0, loupe: seen, exact: level, window, ..Held::default() };
             let loupe = State { held, level, ..s };
             let page = draw(ui::PEEK, none, &|c, sheet| ui::peek_page(c, sheet, &loupe));
             all.push((format!("loupe-{level}-{seen}"), page));

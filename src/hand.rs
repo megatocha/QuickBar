@@ -22,6 +22,9 @@ const TAKES: f32 = 16.0;
 const CATCH: f32 = 60.0;
 /// How many percent the loupe shows.
 const SEEN: f32 = 24.0;
+/// The fastest the scale goes on, in percent a second, and how long it takes to gather speed.
+const FASTEST: f32 = 34.0;
+const GATHER_MS: f32 = 220.0;
 
 /// The mouse on the slider: along it from 0 to 100, and behind its edge.
 #[derive(Clone, Copy, Debug, Default)]
@@ -41,13 +44,15 @@ pub struct Hand {
     pub still: f32,
     /// What the loupe shows, from and to.
     pub window: Option<(f32, f32)>,
+    /// How fast the scale goes on, in percent a second.
+    speed: f32,
 }
 
 impl Hand {
     /// `span` is how many units there are from 0 to 100.
     pub fn new(level: f32, place: Place, span: f32) -> Self {
         let near = (place.at - level).abs() * span / 100.0 < TAKES && place.over == 0.0;
-        Self { level: if near { level } else { place.at }, place, still: place.x, window: None }
+        Self { level: if near { level } else { place.at }, place, still: place.x, window: None, speed: 0.0 }
     }
 
     pub fn moved(&mut self, place: Place, span: f32) {
@@ -88,13 +93,20 @@ impl Hand {
         self.window.is_some_and(|(from, to)| self.place.at >= 100.0 && to < 100.0 || self.place.at <= 0.0 && from > 0.0)
     }
 
-    pub fn scroll(&mut self) {
-        if let Some((from, _)) = self.window.filter(|_| self.at_edge()) {
-            let from = if self.place.at >= 100.0 { from + 1.0 } else { from - 1.0 };
-            let from = from.clamp(0.0, 100.0 - SEEN);
-            self.window = Some((from, from + SEEN));
-            self.read();
-        }
+    /// A frame of that: it starts softly and slows down before the end.
+    pub fn scroll(&mut self, ms: f32) {
+        let Some((from, _)) = self.window.filter(|_| self.at_edge()) else {
+            self.speed = 0.0;
+            return;
+        };
+        let (last, up) = (100.0 - SEEN, self.place.at >= 100.0);
+        let left = if up { last - from } else { from };
+        let wanted = (left * 7.0 + 3.0).min(FASTEST);
+        self.speed = (self.speed + (wanted - self.speed) * (1.0 - (-ms / GATHER_MS).exp())).min(wanted);
+        let by = (self.speed * ms / 1000.0).min(left);
+        let from = (if up { from + by } else { from - by }).clamp(0.0, last);
+        self.window = Some((from, from + SEEN));
+        self.read();
     }
 }
 
@@ -126,13 +138,17 @@ mod tests {
         hand.look_closer();
         hand.moved(place(300.0), SPAN);
         assert!(hand.at_edge() && hand.level < 95.0);
-        let mut steps = 0;
+        let (mut frames, mut level, mut fastest) = (0, hand.level, 0.0f32);
         while hand.at_edge() {
-            hand.scroll();
-            steps += 1;
+            hand.scroll(16.0);
+            frames += 1;
+            // Always onward, and never by a jump that can be seen.
+            assert!(hand.level > level && hand.level - level < 0.6, "{level} {}", hand.level);
+            fastest = fastest.max(hand.level - level);
+            level = hand.level;
         }
         assert_eq!((hand.level, hand.window), (100.0, Some((76.0, 100.0))));
-        assert!(steps < 10);
+        assert!(frames < 100 && fastest > 0.2, "{frames} {fastest}");
     }
 
     #[test]
