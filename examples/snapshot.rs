@@ -466,8 +466,6 @@ fn main() -> windows::core::Result<()> {
 
 /// The window, the player, the sound and the schedule of the brightness, side by side with round corners.
 fn readme(dir: &str, lang: Lang) -> windows::core::Result<()> {
-    const GAP: f32 = 20.0;
-    const RADIUS: f32 = 8.0;
     let gfx = Gfx::new(lang.tag)?;
     let world = World::new(&gfx);
     let mut night = World::new(&gfx);
@@ -479,25 +477,49 @@ fn readme(dir: &str, lang: Lang) -> windows::core::Result<()> {
     {
         let none = Pointer::default();
         let draw = |height, f: Draw| page(&gfx, &theme, blur, lang, height, none, f);
+        let main = draw(ui::main_height(&s), &|c, sheet| ui::main_page(c, sheet, &s));
+        let held = Held {
+            action: Some(Action::Level),
+            grip: 1.0,
+            loupe: 1.0,
+            exact: 64.0,
+            window: (49.0, 73.0),
+            ..Held::default()
+        };
+        let loupe = State { held, ..s };
+        let wheel = [
+            draw(ui::PEEK, &|c, sheet| ui::glow_page(c, sheet, &s)),
+            draw(ui::PEEK, &|c, sheet| ui::peek_page(c, sheet, &s)),
+            draw(ui::PEEK, &|c, sheet| ui::peek_page(c, sheet, &loupe)),
+        ];
         let pages = [
-            draw(ui::main_height(&s), &|c, sheet| ui::main_page(c, sheet, &s)),
             draw(ui::player_page_height(&s), &|c, sheet| ui::player_page(c, sheet, &s)),
             draw(ui::sound_height(&s), &|c, sheet| ui::sound_page(c, sheet, &s)),
             draw(ui::SCHEDULE_HEIGHT, &|c, sheet| ui::schedule_page(c, sheet, &scheduled)),
         ];
-        let gap = (GAP * SCALE) as usize;
-        let (wide, tall) = (pages[0].width as usize, pages.iter().map(|c| c.height).max().unwrap_or(0) as usize);
-        let width = pages.len() * wide + (pages.len() - 1) * gap;
-        let mut out = Picture { width, height: tall, pixels: vec![[0; 4]; width * tall] };
-        for (i, c) in pages.iter().enumerate() {
-            let mut mask = Canvas::new(&gfx, c.width, c.height, SCALE)?;
-            let r = Rect::new(0.0, 0.0, c.width as f32 / SCALE, c.height as f32 / SCALE);
-            mask.paint(Color(0.0, 0.0, 0.0, 0.0), |m| m.fill(r, RADIUS, Color::hex(0xFFFFFF, 1.0)));
-            let mut picture = Picture::from(c);
-            picture.cut_out(&mask);
-            out.place(&picture, i * (wide + gap), tall - c.height as usize);
+        for (name, row) in [("hero", &[main][..]), ("wheel", &wheel), ("windows", &pages)] {
+            let file = Path::new(dir).join("images").join(lang.tag).join(format!("{name}-{suffix}.png"));
+            in_a_row(&gfx, row)?.save(&file)?;
         }
-        out.save(&Path::new(dir).join(format!("windows-{}-{suffix}.png", lang.tag)))?;
     }
     Ok(())
+}
+
+/// Windows side by side on one line, with their round corners.
+fn in_a_row(gfx: &Gfx, windows: &[Canvas]) -> windows::core::Result<Picture> {
+    const GAP: f32 = 20.0;
+    const RADIUS: f32 = 8.0;
+    let gap = (GAP * SCALE) as usize;
+    let (wide, tall) = (windows[0].width as usize, windows.iter().map(|c| c.height).max().unwrap_or(0) as usize);
+    let width = windows.len() * wide + (windows.len() - 1) * gap;
+    let mut out = Picture { width, height: tall, pixels: vec![[0; 4]; width * tall] };
+    for (i, c) in windows.iter().enumerate() {
+        let mut mask = Canvas::new(gfx, c.width, c.height, SCALE)?;
+        let r = Rect::new(0.0, 0.0, c.width as f32 / SCALE, c.height as f32 / SCALE);
+        mask.paint(Color(0.0, 0.0, 0.0, 0.0), |m| m.fill(r, RADIUS, Color::hex(0xFFFFFF, 1.0)));
+        let mut picture = Picture::from(c);
+        picture.cut_out(&mask);
+        out.place(&picture, i * (wide + gap), tall - c.height as usize);
+    }
+    Ok(out)
 }

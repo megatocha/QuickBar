@@ -1,34 +1,111 @@
-# QuickBar
+<p align="center"><img src="assets/logo.png" width="96" alt=""></p>
 
-Quick settings for Windows 11 that open in place of the ones of Windows, from Win+A and from the network and sound icons at the clock. A sun with the brightness stands there in place of the network icon. The taskbar itself stays the way it is.
+<h1 align="center">QuickBar <a href="https://github.com/megatocha"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/leafen/title-dark.svg"><img align="right" src=".github/leafen/title-light.svg" width="20%" alt="leafen.eu" title="leafen.eu"></picture></a><picture><img align="left" src=".github/leafen/gap.svg" width="20%" alt=""></picture></h1>
 
-**English** · [Русский](README.ru.md)
+<p align="center">Quick settings for Windows 11 in place of the ones of Windows: sound, brightness, player, Bluetooth.</p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/windows-en-dark.png">
-  <img src="docs/windows-en-light.png" alt="The window, the player, the page with the sound and the schedule of the brightness">
-</picture>
+<p align="center">
+  <a href="https://github.com/megatocha/QuickBar/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/v/release/megatocha/QuickBar?label=version&style=for-the-badge&color=1b6fa8&labelColor=262b33&logo=github&logoColor=white"><img src="https://img.shields.io/github/v/release/megatocha/QuickBar?label=version&style=for-the-badge&color=1b6fa8&labelColor=e6e9ed&logo=github&logoColor=1f2328" height="28" alt="Latest version"></picture></a>
+  <a href="LICENSE"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/license-MIT-1b6fa8?style=for-the-badge&color=1b6fa8&labelColor=262b33&logo=opensourceinitiative&logoColor=white"><img src="https://img.shields.io/badge/license-MIT-1b6fa8?style=for-the-badge&color=1b6fa8&labelColor=e6e9ed&logo=opensourceinitiative&logoColor=1f2328" height="28" alt="MIT license"></picture></a>
+</p>
 
-- **Player.** Lies on the blurred cover: track, artist, album, a line to seek, shuffle and repeat. Films and long recordings get jumps by 10 and 30 seconds instead. A click opens a page with a large cover, the genre, the speed, the volume of the program and the other players, which can be started and stopped from there. The link at the bottom brings the window of the program to the front. Only buttons that the program supports are shown.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://skillicons.dev/icons?i=rust%2Cwindows%2Cpowershell&theme=dark">
+    <img src="https://skillicons.dev/icons?i=rust,windows,powershell&theme=light" height="40" alt="Built with Rust, the Windows API and PowerShell">
+  </picture>
+</p>
+
+<p align="center"><b>English</b> · <a href="README.ru.md">Русский</a></p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/hero-dark.png">
+    <img src="docs/images/en/hero-light.png" width="360" alt="The window of QuickBar: the player, internet and Bluetooth, round buttons, the sliders of the brightness and the volume">
+  </picture>
+</p>
+
+<h3 align="center"><a href="https://github.com/megatocha/QuickBar/releases/latest/download/QuickBar.exe">Download QuickBar.exe</a></h3>
+
+<table align="center">
+  <tr>
+    <td align="center" width="25%"><h3>0.9 MB</h3>one file,<br>nothing to install</td>
+    <td align="center" width="25%"><h3>7 MB</h3>of memory<br>in the background</td>
+    <td align="center" width="25%"><h3>0.1%</h3>of one core<br>in the background</td>
+    <td align="center" width="25%"><h3>0</h3>accounts, ads<br>and telemetry</td>
+  </tr>
+</table>
+
+<sub>Measured on Windows 11 24H2 with one monitor: private memory of the process, and 0.05 s of processor time in 50 s. How it stays small is described [below](#why-it-is-small).</sub>
+
+## What it does
+
+It opens from Win+A and from the network and sound icons at the clock. The taskbar itself stays the way it is, only a sun with the brightness stands in place of the network icon.
+
+- **Player.** Lies on the blurred cover: track, artist, album, a line to seek, shuffle and repeat. Films and long recordings get jumps by 10 and 30 seconds instead. A click opens a page with a large cover, the speed, the volume of the program and the other players, which can be started and stopped from there. Only buttons that the program supports are shown.
 - **Internet and Bluetooth.** The circle switches, the rest of the tile opens a list. Bluetooth shows the charge of the headphones, and a click in the list connects and disconnects them.
 - **Round buttons.** Nine to choose from: do not disturb, night light, microphone, screenshot, dark theme, keep awake, project, screen off, the schedule of the brightness. They are dragged to reorder, their names can be hidden.
 - **Sound.** The name of the device at the bottom opens a page with the output, the input and the volume of every program. A click on a device opens the list to choose another one.
-- **Brightness.** Every monitor has a slider in the window. In place of the network icon stands a sun, with short rays below 50%. When the internet is gone, the icon of Windows comes back. At zero volume the speaker gets a cross, Windows itself shows pale waves there. Several monitors can move together and keep the difference between them.
+- **Brightness.** Every monitor has a slider. Several monitors can move together and keep the difference between them.
 - **Schedule.** A curve for the whole day, its points are dragged with the mouse. Brightness set by hand stays until the next point. After sleep every monitor gets its brightness back.
-- **The wheel** over the sun changes the brightness, over the speaker the volume, and shows only the slider for a second. The right button opens the settings of the brightness or the page with the sound, the middle one over the speaker mutes.
-- **Every percent.** Hold a slider and keep the mouse still: it opens a scale with a mark for every percent. The wheel over a slider moves it by 1%. Buttons − and + beside the sliders can be turned on in the settings.
-- The player, a slider for the microphone, the color of the sliders and the step of the wheel over the icons are in the settings. So are Win+A, the sun and the icons: each can be given back to Windows.
 - English, Russian and Ukrainian, light, dark and high-contrast themes, the keyboard.
 
-External monitors are controlled over DDC/CI, which can be turned off in the menu of the monitor itself. Built-in screens of laptops are controlled through Windows.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/windows-dark.png">
+    <img src="docs/images/en/windows-light.png" alt="The page of the player, the page with the sound and the schedule of the brightness">
+  </picture>
+</p>
 
-## Installation
+### The wheel and every percent
 
-Download [QuickBar.exe](https://github.com/megatocha/QuickBar/releases/latest/download/QuickBar.exe), put it into any folder and run it. The exe is not signed, so Windows may show a blue window at the first start: "More info", then "Run anyway". QuickBar does not look for updates, new versions are on the [releases page](https://github.com/megatocha/QuickBar/releases).
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/wheel-dark.png">
+    <img src="docs/images/en/wheel-light.png" alt="The sliders that the wheel shows for the brightness and the volume, and a slider that has opened a scale">
+  </picture>
+</p>
 
-## Numbers
+- The wheel over the sun changes the brightness, over the speaker the volume, and shows only the slider for a second.
+- The right button opens the settings of the brightness or the page with the sound, the middle one over the speaker mutes.
+- Hold a slider and keep the mouse still: it opens a scale with a mark for every percent. The wheel over a slider moves it by 1%.
+- The sun has short rays below 50%. When the internet is gone, the icon of Windows comes back. At zero volume the speaker gets a cross, Windows itself shows pale waves there.
 
-The exe is 0.9 MB. In the background it takes 7 MB of its own memory and 0.05 s of processor time in 50 s. Measured on Windows 11 24H2 with one monitor.
+Win+A, the sun and the icons can each be given back to Windows in the settings. The player, the slider of the microphone, buttons − and + beside the sliders, their color and the step of the wheel are there too.
+
+## Which monitors work
+
+| Screen | How | What may be in the way |
+| --- | --- | --- |
+| External monitor | DDC/CI, commands over the video cable | DDC/CI can be turned off in the menu of the monitor itself |
+| Built-in screen of a laptop | Windows | Not tested yet |
+
+Only the brightness is written to a monitor, nothing else in its settings is touched.
+
+## Not tested yet
+
+This is the first release. The reading of the system, the wheel over the icons, the pictures and the unit tests have been checked. The rest of the live window has not: Win+A, clicks on the icons, connecting headphones, night light and do not disturb. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen. If something is wrong, [tell about it](https://github.com/megatocha/QuickBar/issues/new).
+
+## Install
+
+1. Download [QuickBar.exe](https://github.com/megatocha/QuickBar/releases/latest/download/QuickBar.exe) and put it into any folder.
+2. Run it. The sun appears at the clock, and Win+A opens QuickBar.
+3. Turn on "Start with Windows" in the settings if you want it to start by itself.
+
+It needs Windows 11 on a 64-bit x86 processor.
+
+QuickBar doesn't look for updates. New versions are on the [releases page](https://github.com/megatocha/QuickBar/releases): close the program and replace the exe.
+
+To remove it, turn off "Start with Windows", press "Close QuickBar" in the settings and delete the exe together with the folder `%APPDATA%\QuickBar`.
+
+### Is it safe
+
+The exe has no code signing certificate, so Windows may show "Windows protected your PC": press "More info" and "Run anyway".
+
+- The SHA-256 is in the description of every release. Compare it with `Get-FileHash QuickBar.exe`
+- The code is all here, and `./build.ps1` builds the program from it.
+- To catch Win+A, the program gets every key press from Windows, looks only for this combination and keeps nothing: [src/keys.rs](src/keys.rs). With Win+A turned off in the settings it doesn't get them.
+- It doesn't ask for administrator rights and has no code that sends anything over the network.
 
 ## What it does not do
 
@@ -38,16 +115,20 @@ The exe is 0.9 MB. In the background it takes 7 MB of its own memory and 0.05 s 
 
 Do not disturb, night light and switching the output have no public interface in Windows. They work the way they do in other open programs, and an update of Windows may break them.
 
-## Not tested yet
+## Why it is small
 
-The live window: Win+A, clicks on the icons, connecting headphones, night light and do not disturb. Until now the reading of the system, the wheel over the icons, the pictures and the unit tests have been checked. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen.
+- No Electron, no browser, no .NET. It is Rust and the Windows API.
+- It draws by itself, with [barkit](https://github.com/megatocha/barkit), a library shared with [BudsBar](https://github.com/megatocha/BudsBar).
+- It sleeps until something happens. Changes in Windows are followed only while the window is open, and only what has changed is drawn again.
 
 ## Build
 
-```powershell
-./build.ps1
-```
+You need [rustup](https://rustup.rs) and nothing else: no Visual Studio, no Windows SDK. The script installs the toolchain, runs the tests and puts the program into `dist`.
 
-The script needs only [rustup](https://rustup.rs), the rest is downloaded. The result is `dist\QuickBar.exe`. To remove the program, turn off its start with Windows in the settings, close it and delete the exe and `%APPDATA%\QuickBar`.
+    ./build.ps1
 
-The codes under which monitors keep the brightness come from [Twinkle Tray](https://github.com/xanderfrangos/twinkle-tray) by Xander Frangos, MIT license. There is no other connection with that program.
+[AGENTS.md](AGENTS.md) tells where things are and which rules the code follows.
+
+## License <a href="https://github.com/megatocha"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/leafen/line-dark.svg"><img align="right" src=".github/leafen/line-light.svg" height="38" alt="leafen.eu" title="leafen.eu"></picture></a>
+
+[MIT](LICENSE). The codes under which monitors keep the brightness come from [Twinkle Tray](https://github.com/xanderfrangos/twinkle-tray) by Xander Frangos, MIT license. There is no other connection with that program.
