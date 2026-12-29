@@ -1,12 +1,14 @@
 //! Draws every state of the interface into files, to check the design without live windows.
 //!   cargo run --example snapshot -- <folder> [language]
 //!   cargo run --example snapshot -- docs readme          pictures for README files
+//!   cargo run --example snapshot -- <file.mp4> turns     the ways to turn pages side by side, needs ffmpeg
 
 #[path = "shared/mod.rs"]
 mod shared;
 
 use barkit::gfx::{Align, Canvas, Color, Font, Gfx, Image, Rect};
 use barkit::theme::Theme;
+use barkit::turn::{self, Place, Way};
 use quickbar::audio::{App, Device as Output, Form, Sound, Volume};
 use quickbar::bluetooth::{Bluetooth, Device, Kind as DeviceKind, Link};
 use quickbar::lang::Lang;
@@ -261,6 +263,10 @@ fn main() -> windows::core::Result<()> {
     if std::env::args().nth(2).as_deref() == Some("readme") {
         return ["en", "ru"].into_iter().try_for_each(|tag| readme(&dir, Lang::find(tag).unwrap()));
     }
+    if std::env::args().nth(2).as_deref() == Some("turns") {
+        turns(&dir);
+        return Ok(());
+    }
     let lang = std::env::args().nth(2).map_or(Lang::ENGLISH, |tag| Lang::find(&tag).expect("a language from src/lang"));
     let gfx = Gfx::new(lang.tag)?;
     let contrast = Theme::contrast(
@@ -484,4 +490,120 @@ fn readme(dir: &str, lang: Lang) -> windows::core::Result<()> {
         out.save(&Path::new(dir).join(format!("windows-{}-{suffix}.png", lang.tag)))?;
     }
     Ok(())
+}
+
+/// Every way to turn pages, side by side: a few pages there and back, then the first of them five times slower.
+fn turns(file: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    const FPS: usize = 60;
+    let lang = Lang::find("ru").unwrap();
+    let gfx = Gfx::new(lang.tag).unwrap();
+    let world = World::new(&gfx);
+    let s = world.state();
+    let ways =
+        [("1  Сдвиг", Way::Slide), ("2  Лист", Way::Push), ("3  Из кнопки", Way::Grow), ("4  Глубина", Way::Depth)];
+    let px = |v: f32| (v * SCALE).round() as usize;
+    let heights = [ui::main_height(&s), ui::SETTINGS_HEIGHT, ui::buttons_page_height(s.settings)];
+    let tall = heights.into_iter().fold(0.0, f32::max);
+    let (wide, high) = (px(ui::WIDTH), px(tall));
+    let (gap, head) = (px(28.0), px(56.0));
+    let size = (gap + ways.len() * (wide + gap), (head + high + gap).next_multiple_of(2));
+    let mut film = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", &format!("{}x{}", size.0, size.1)])
+        .args(["-r", &FPS.to_string(), "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17"])
+        .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart", file])
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("ffmpeg");
+    let mut pipe = film.stdin.take().unwrap();
+
+    for (theme, blur, wall) in [
+        (Theme::new(false, None), 0xE0E0E0, [0xC4, 0xAE, 0x9A, 255]),
+        (Theme::new(true, None), 0x2C2C2C, [0x50, 0x3C, 0x30, 255]),
+    ] {
+        let ground = Color::hex(blur, 1.0).mix(Color(theme.sheet.0, theme.sheet.1, theme.sheet.2, 1.0), theme.sheet.3);
+        let sheet = |height| Sheet { theme: &theme, lang, pointer: Pointer::default(), glow: &[], height, scroll: 0.0 };
+        let draw = |i: usize| {
+            let mut c = Canvas::new(&gfx, wide as i32, high as i32, SCALE).unwrap();
+            let mut hits = Vec::new();
+            c.drop = tall - heights[i];
+            c.paint(ground, |c| {
+                hits = match i {
+                    0 => ui::main_page(c, sheet(heights[i]), &s),
+                    1 => ui::settings_page(c, sheet(heights[i]), &s),
+                    _ => ui::buttons_page(c, sheet(heights[i]), &s),
+                }
+            });
+            (c.pixels().as_chunks::<4>().0.to_vec(), hits, c.drop)
+        };
+        let pages = [0, 1, 2].map(draw);
+        let mut words = Canvas::new(&gfx, size.0 as i32, head as i32, SCALE).unwrap();
+        words.paint(Color(0.0, 0.0, 0.0, 0.0), |c| {
+            for (i, (name, _)) in ways.iter().enumerate() {
+                let x = (gap + i * (wide + gap)) as f32 / SCALE;
+                c.text(name, Font::display(20.0), x, 30.0, Align::Left, theme.text);
+            }
+        });
+        let words = Picture::from(&words);
+
+        // One frame with all the windows, `d` of the way from a page to the next one.
+        let shot = |upper: usize, ms: f32, back: bool, slow: f32| {
+            let mut out = Picture { width: size.0, height: size.1, pixels: vec![wall; size.0 * size.1] };
+            out.place(&words, 0, 0);
+            for (i, (_, way)) in ways.iter().enumerate() {
+                let done = barkit::anim::spring((ms / slow / way.ms()).clamp(0.0, 1.0));
+                let d = if back { 1.0 - done } else { done };
+                let (a, b) = (&pages[upper], &pages[upper + 1]);
+                let opener = [Action::OpenSettings, Action::OpenButtons][upper];
+                let opener = a.1.iter().find(|h| h.action == opener).unwrap().rect;
+                let height = heights[upper] + (heights[upper + 1] - heights[upper]) * d;
+                let height = (height * SCALE).round() / SCALE;
+                let place = Place {
+                    ground,
+                    line: theme.line,
+                    height,
+                    deeper: heights[upper + 1],
+                    footer: if upper == 0 { ui::FOOTER } else { 0.0 },
+                    opener: Rect { y: opener.y + a.2, ..opener },
+                };
+                let mut c = Canvas::new(&gfx, wide as i32, high as i32, SCALE).unwrap();
+                let begun = std::time::Instant::now();
+                turn::frame(&mut c, *way, d, [&a.0, &b.0], &place);
+                if std::env::var_os("TIMES").is_some() && d > 0.4 && d < 0.6 {
+                    eprintln!("{way:?} {:?}", begun.elapsed());
+                }
+                let mut mask = Canvas::new(&gfx, wide as i32, high as i32, SCALE).unwrap();
+                let window = Rect::new(0.0, tall - height, ui::WIDTH, height);
+                mask.paint(Color(0.0, 0.0, 0.0, 0.0), |m| m.fill(window, 8.0, Color::hex(0xFFFFFF, 1.0)));
+                let mut window = Picture::from(&c);
+                window.cut_out(&mask);
+                out.place(&window, gap + i * (wide + gap), head);
+            }
+            out.pixels
+        };
+        for (upper, back, slow, stay) in [
+            (0, false, 1.0, 700.0),
+            (1, false, 1.0, 700.0),
+            (1, true, 1.0, 700.0),
+            (0, true, 1.0, 700.0),
+            (0, false, 1.0, 700.0),
+            (0, true, 1.0, 900.0),
+            (0, false, 6.0, 500.0),
+            (0, true, 6.0, 700.0),
+        ] {
+            let frames = ((400.0 * slow + stay) * FPS as f32 / 1000.0) as usize;
+            let mut last = Vec::new();
+            for i in 0..frames {
+                let ms = i as f32 * 1000.0 / FPS as f32;
+                // Nothing moves any more.
+                if ms < 420.0 * slow {
+                    last = shot(upper, ms, back, slow);
+                }
+                pipe.write_all(last.as_flattened()).unwrap();
+            }
+        }
+    }
+    drop(pipe);
+    assert!(film.wait().unwrap().success());
 }

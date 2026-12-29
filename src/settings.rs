@@ -148,6 +148,10 @@ impl Store {
         Self { settings, monitors, path }
     }
 
+    pub fn moved(self, path: PathBuf) -> Self {
+        Self { path, ..self }
+    }
+
     pub fn level(&self, id: &str) -> Option<u32> {
         self.monitors.iter().find(|m| m.id == id).map(|m| m.level)
     }

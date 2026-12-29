@@ -29,7 +29,7 @@ use light::Lights;
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -45,6 +45,14 @@ pub const HUB_CLASS: PCWSTR = w!("QuickBar.Hub");
 const FLYOUT_CLASS: PCWSTR = w!("QuickBar.Flyout");
 /// A second launch of the program asks the first one to show its window.
 pub const WM_OPEN: u32 = WM_APP + 1;
+pub static TRIAL: AtomicBool = AtomicBool::new(false);
+const WAYS: [(Way, &str); 4] =
+    [(Way::Slide, "1 Сдвиг"), (Way::Push, "2 Лист"), (Way::Grow, "3 Из кнопки"), (Way::Depth, "4 Глубина")];
+
+fn trial() -> bool {
+    TRIAL.load(Ordering::Relaxed)
+}
+
 /// Win+A.
 const WM_KEYS: u32 = WM_APP + 2;
 /// One of the threads has an answer.
@@ -313,7 +321,9 @@ pub fn run(store: Store) -> Result<()> {
             let _ = PostMessageW(Some(HWND(target as _)), WM_NEWS, WPARAM(0), LPARAM(0));
         };
         anim::ENABLED.store(shell::animations_enabled(), Ordering::Relaxed);
-        STARTUP.repair();
+        if !trial() {
+            STARTUP.repair();
+        }
 
         let still = Tween::at(0.0);
         let mut app = App {
@@ -397,6 +407,9 @@ pub fn run(store: Store) -> Result<()> {
         app.from.audio.send(audio::Command::Devices);
         app.from.media.send(media::Command::Sizes(ui::cover_pixels(scale)));
         app.look();
+        if trial() {
+            app.show(Page::Main);
+        }
         APP.set(Some(app));
         pump();
         with(App::remember);
@@ -793,6 +806,9 @@ impl App {
             std::thread::spawn(move || shell::open(PCWSTR(target.as_ptr())));
         }
         shell::give_memory_back();
+        if trial() {
+            unsafe { PostQuitMessage(0) };
+        }
     }
 
     /// Closes the window and opens something of Windows.
@@ -942,6 +958,7 @@ impl App {
             }
             let place = turn::Place {
                 ground: self.sheet_theme().sheet,
+                line: self.theme.line,
                 height: if self.hangs() { canvas.height as f32 / canvas.scale } else { shown },
                 deeper: whole(self.height_of(deep)),
                 footer: if upper.footer() && deep.footer() && !self.hangs() { ui::FOOTER } else { 0.0 },
@@ -1006,6 +1023,11 @@ impl App {
                 Page::Light => ui::light_page(c, sheet, &state),
                 Page::Schedule => ui::schedule_page(c, sheet, &state),
             };
+            if let Some((_, name)) = WAYS.iter().find(|w| trial() && w.0 == self.way) {
+                let font = barkit::gfx::Font::text(12.0);
+                let (x, y) = (ui::WIDTH - 60.0, height - ui::FOOTER / 2.0);
+                c.text(name, font, x, y, barkit::gfx::Align::Right, theme.accent);
+            }
         });
         hits
     }
@@ -1307,7 +1329,9 @@ impl App {
                 self.take_over();
             }
             Action::Autostart => {
-                STARTUP.set(!self.autostart);
+                if !trial() {
+                    STARTUP.set(!self.autostart);
+                }
                 self.autostart = STARTUP.enabled();
             }
             Action::Language(language) => {
@@ -1748,6 +1772,10 @@ impl App {
             VK_RIGHT => 1,
             _ => 0,
         };
+        if let Some((way, _)) = WAYS.get((key.0 as usize).wrapping_sub(0x31)).filter(|_| trial()) {
+            (self.way, self.stale) = (*way, true);
+            return;
+        }
         match (key, self.pointer.focus) {
             (VK_ESCAPE | VK_BACK, _) if self.page.depth() > 0 => self.turn_page(self.parent()),
             (VK_ESCAPE, _) => self.close(),
@@ -1897,7 +1925,7 @@ unsafe extern "system" fn flyout_proc(window: HWND, msg: u32, wparam: WPARAM, lp
         // Windows turns the blur off for inactive windows, and the wheel opens this one without focus.
         // -1 is there for the same frame.
         WM_NCACTIVATE => return unsafe { DefWindowProcW(window, msg, WPARAM(1), LPARAM(-1)) },
-        WM_ACTIVATE if wparam.0 as u32 & 0xFFFF == WA_INACTIVE => {
+        WM_ACTIVATE if wparam.0 as u32 & 0xFFFF == WA_INACTIVE && !trial() => {
             with(App::close);
         }
         WM_MOUSEMOVE => {
