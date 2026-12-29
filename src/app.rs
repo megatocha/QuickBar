@@ -16,7 +16,7 @@ use crate::radio::{RadioWatch, radio_event};
 use crate::settings::{Kind, Settings, Store};
 use crate::switches::{self, States, Switches};
 use crate::tray::Tray;
-use crate::ui::{self, Action, Flag, Held, Hit, Pointer};
+use crate::ui::{self, Action, Flag, Held, Hit, Picker, Pointer, Side};
 use barkit::anim::{self, Tween};
 use barkit::gfx::{Canvas, Gfx};
 use barkit::shell::{self, Taskbar};
@@ -163,6 +163,31 @@ struct Carried {
     moving: bool,
 }
 
+/// A list of devices on the page with the sound.
+#[derive(Clone, Copy)]
+struct Fold {
+    seen: Tween,
+    /// The device that was chosen before.
+    before: Option<usize>,
+    mark: Tween,
+}
+
+impl Fold {
+    fn closed() -> Self {
+        Self { seen: Tween::at(0.0), before: None, mark: Tween::at(1.0) }
+    }
+
+    fn open(&self) -> bool {
+        self.seen.target() > 0.5
+    }
+
+    fn picker(&self) -> Picker {
+        // Sums of floats may stop a hair before the end.
+        let seen = if self.seen.running() { self.seen.value() } else { self.seen.target() };
+        Picker { seen, open: self.open(), before: self.before, mark: self.mark.value() }
+    }
+}
+
 /// Those who know. Each of them is a thread that sleeps.
 struct Sources {
     audio: Audio,
@@ -226,6 +251,8 @@ struct App {
     microphone: Tween,
     /// The levels of the programs.
     apps: Vec<Tween>,
+    /// In the order of `Side::ALL`.
+    folds: [Fold; 2],
     /// The slider that is held or was held the last.
     held: Option<Action>,
     grip: Tween,
@@ -350,6 +377,7 @@ pub fn run(store: Store) -> Result<()> {
             level: still,
             microphone: still,
             apps: Vec::new(),
+            folds: [Fold::closed(); 2],
             held: None,
             grip: still,
             pull: still,
@@ -663,6 +691,7 @@ impl App {
         self.glow.clear();
         self.apps.iter_mut().for_each(|t| *t = Tween::at(t.target()));
         (self.desk, self.told, self.fade) = (None, None, None);
+        self.folds = [Fold::closed(); 2];
         self.autostart = STARTUP.enabled();
         self.sync_flags(0.0);
         self.make_canvas();
@@ -813,6 +842,8 @@ impl App {
             level: self.level.value(),
             microphone: self.microphone.value(),
             apps: &[],
+            // The height of the window has its own way to where the lists will end up.
+            pickers: self.folds.map(|f| Picker { seen: f.seen.target(), ..f.picker() }),
             monitors: self.lights.monitors.list(),
             own: self.own(),
             charge: self.charge(),
@@ -899,7 +930,8 @@ impl App {
         };
         let on = self.flags.map(|t| t.value());
         let apps: Vec<_> = self.apps.iter().map(Tween::value).collect();
-        let state = ui::State { on: &on, apps: &apps, ..self.state() };
+        let pickers = self.folds.map(|f| f.picker());
+        let state = ui::State { on: &on, apps: &apps, pickers, ..self.state() };
         let mut hits = Vec::new();
         let theme = if self.backdrop { self.theme } else { self.theme.solid() };
         let lang = self.store.settings.lang();
@@ -972,6 +1004,7 @@ impl App {
                 && (glow
                     || self.apps.iter().any(Tween::running)
                     || self.exact.running()
+                    || self.folds.iter().any(|f| f.seen.running() || f.mark.running())
                     || self.hand.is_some_and(|h| h.at_edge())
                     || self.desk.iter().any(|d| d.1.running())
                     || self.fade.iter().any(|f| f.done.running())
@@ -997,6 +1030,9 @@ impl App {
             if now.page || before.page || stale {
                 self.paint_flyout();
             }
+        }
+        if before.page && !now.page && self.page == Page::Sound {
+            self.look_under_mouse();
         }
         if !now.page {
             (self.song.0, self.desk, self.fade) = (None, None, None);
@@ -1035,15 +1071,18 @@ impl App {
             Action::Output(i) => {
                 if let Some(device) = self.sound.outputs.get(i) {
                     from.audio.send(Sounds::Output(device.id.clone()));
-                    self.sound.output = Some(i);
+                    let before = self.sound.output.replace(i);
+                    self.choose(Side::Output, before, i);
                 }
             }
             Action::Input(i) => {
                 if let Some(device) = self.sound.inputs.get(i) {
                     from.audio.send(Sounds::Input(device.id.clone()));
-                    self.sound.input = Some(i);
+                    let before = self.sound.input.replace(i);
+                    self.choose(Side::Input, before, i);
                 }
             }
+            Action::Unfold(side) => self.fold(side, !self.folds[side as usize].open()),
             Action::PlayPause => {
                 from.media.send(Plays::PlayPause);
                 if let Some(track) = &mut self.track {
@@ -1139,6 +1178,39 @@ impl App {
         self.sync_flags(TOGGLE_MS);
         self.count_seconds();
         self.stale = true;
+    }
+
+    /// Opens a list of devices or closes it. Only one of them is open.
+    fn fold(&mut self, side: Side, open: bool) {
+        for other in Side::ALL {
+            self.folds[other as usize].seen.go((open && other == side) as u8 as f32, PAGE_MS);
+        }
+        // The frame that melts would stay behind the list.
+        self.fade = None;
+        // They start together with the list, and so the edge of the window doesn't run away from it.
+        let height = self.page_height();
+        self.height.go(height, PAGE_MS);
+        let mut scroll = self.scroll.target();
+        if open {
+            scroll = ui::scroll_to_list(&self.state(), side, scroll, height);
+        }
+        self.scroll.go(scroll.clamp(0.0, self.farthest().max(0.0)), PAGE_MS);
+        // With the keyboard the focus goes into the list and back.
+        if self.pointer.focus.is_some() {
+            let chosen = side.list(&self.sound).1.unwrap_or(0);
+            self.pointer.focus = Some(if open { side.device(chosen) } else { Action::Unfold(side) });
+        }
+        self.stale = true;
+    }
+
+    /// Another device is chosen: the mark goes over to it, and the list closes.
+    fn choose(&mut self, side: Side, before: Option<usize>, now: usize) {
+        if before != Some(now) {
+            let fold = &mut self.folds[side as usize];
+            (fold.before, fold.mark) = (before, Tween::at(0.0));
+            fold.mark.go(1.0, TOGGLE_MS);
+        }
+        self.fold(side, false);
     }
 
     /// Brings the window of the program that plays to the front, or opens the program if it has none.
@@ -1281,6 +1353,9 @@ impl App {
         self.turn = if page == self.before && self.turn.running() {
             self.turn.reversed(PAGE_MS)
         } else {
+            if page == Page::Sound {
+                self.folds = [Fold::closed(); 2];
+            }
             let mut turn = Tween::at(0.0);
             turn.go(1.0, PAGE_MS);
             turn
@@ -1511,6 +1586,17 @@ impl App {
         self.light_up();
     }
 
+    /// The page has moved under a mouse that stands still.
+    fn look_under_mouse(&mut self) {
+        let mut mouse = POINT::default();
+        if self.captured.is_some() || self.pointer.hover.is_none() || unsafe { GetCursorPos(&mut mouse) }.is_err() {
+            return;
+        }
+        let _ = unsafe { ScreenToClient(self.flyout, &mut mouse) };
+        let scale = self.home.map_or(1.0, |b| b.scale);
+        self.hover(self.hit((mouse.x as f32 / scale, mouse.y as f32 / scale)), false);
+    }
+
     fn light_up(&mut self) {
         let Pointer { hover, pressed, .. } = self.pointer;
         if let Some(action) = hover.filter(|a| self.glow.iter().all(|g| g.0 != *a)) {
@@ -1670,7 +1756,11 @@ impl App {
             VK_RIGHT => 1,
             _ => 0,
         };
+        let open = Side::ALL.into_iter().find(|side| self.folds[*side as usize].open());
         match (key, self.pointer.focus) {
+            (VK_ESCAPE, _) if self.page == Page::Sound && open.is_some() => {
+                open.into_iter().for_each(|side| self.fold(side, false));
+            }
             (VK_ESCAPE | VK_BACK, _) if self.page.depth() > 0 => self.turn_page(self.parent()),
             (VK_ESCAPE, _) => self.close(),
             (VK_LEFT | VK_RIGHT, Some(focus)) if focus.slides() => self.step(focus, side),

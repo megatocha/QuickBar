@@ -85,6 +85,7 @@ mod glyph {
     pub const SETTINGS: &str = "\u{E713}";
     pub const BACK: &str = "\u{E72B}";
     pub const NEXT: &str = "\u{E76C}";
+    pub const UNFOLD: &str = "\u{E70D}";
     pub const MINUS: &str = "\u{E738}";
     pub const PLUS: &str = "\u{E710}";
     pub const CHECK: &str = "\u{E73E}";
@@ -136,6 +137,8 @@ pub enum Action {
     MuteApp(usize),
     Output(usize),
     Input(usize),
+    /// Opens and closes the list of devices.
+    Unfold(Side),
     /// The brightness of a monitor.
     Light(usize),
     /// The sun on its slider.
@@ -209,6 +212,49 @@ impl Action {
     pub fn slides(self) -> bool {
         matches!(self, Self::Level | Self::MicrophoneLevel | Self::App(_) | Self::Light(_) | Self::Seek)
     }
+}
+
+/// The two lists of devices on the page with the sound.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Side {
+    Output,
+    Input,
+}
+
+impl Side {
+    pub const ALL: [Self; 2] = [Self::Output, Self::Input];
+
+    pub fn list(self, sound: &Sound) -> (&[audio::Device], Option<usize>) {
+        let (list, chosen) = match self {
+            Self::Output => (&sound.outputs, sound.output),
+            Self::Input => (&sound.inputs, sound.input),
+        };
+        (list, chosen.filter(|i| *i < list.len()))
+    }
+
+    pub fn device(self, i: usize) -> Action {
+        match self {
+            Self::Output => Action::Output(i),
+            Self::Input => Action::Input(i),
+        }
+    }
+}
+
+/// A list of devices. Closed, it is a row with the chosen one.
+#[derive(Clone, Copy, Debug)]
+pub struct Picker {
+    /// From 0 to 1: how much of the list is seen.
+    pub seen: f32,
+    /// It is open or on its way there.
+    pub open: bool,
+    /// The device that was chosen before, and how far the mark is on its way from it.
+    pub before: Option<usize>,
+    pub mark: f32,
+}
+
+impl Picker {
+    pub const CLOSED: Self = Self { seen: 0.0, open: false, before: None, mark: 1.0 };
+    pub const OPEN: Self = Self { seen: 1.0, open: true, ..Self::CLOSED };
 }
 
 /// The sliders with a level.
@@ -365,6 +411,8 @@ pub struct State<'a> {
     pub microphone: f32,
     /// Of the programs, in their order.
     pub apps: &'a [f32],
+    /// The lists of devices, in the order of `Side::ALL`.
+    pub pickers: [Picker; 2],
     pub monitors: &'a [Monitor],
     /// The monitor with the window.
     pub own: usize,
@@ -460,13 +508,18 @@ impl<'a> Page<'a> {
     /// Highlights an area under the mouse and takes the clicks. Pressed, it gives way a little.
     fn button(&mut self, rect: Rect, radius: f32, action: Action) {
         self.hits.push(Hit { rect, action });
+        self.shine(rect, radius, action, 1.0);
+        self.focus(rect, radius, action);
+    }
+
+    /// The light under the mouse. `share` from 0 to 1 makes it weaker.
+    fn shine(&mut self, rect: Rect, radius: f32, action: Action, share: f32) {
         let (hover, press) = self.lit(action);
-        if hover > 0.0 {
+        if hover * share > 0.0 {
             let give = GIVE * press;
-            let color = self.t.hover.mix(self.t.pressed, press).fade(hover);
+            let color = self.t.hover.mix(self.t.pressed, press).fade(hover * share);
             self.c.fill(rect.inflate(-give), radius - give, color);
         }
-        self.focus(rect, radius, action);
     }
 
     fn focus(&mut self, rect: Rect, radius: f32, action: Action) {
@@ -581,25 +634,29 @@ impl<'a> Page<'a> {
         }
     }
 
-    /// Draws what may be taller than the room between the header and `bottom`. `whole` is how tall it is.
-    fn scrolled(&mut self, bottom: f32, whole: f32, draw: impl FnOnce(&mut Page, f32)) {
-        let area = Rect::new(0.0, HEADER, WIDTH, (bottom - HEADER).max(0.0));
-        let hits = std::mem::take(&mut self.hits);
-        let scroll = self.scroll;
+    /// Draws only what is inside of the area.
+    fn clipped(&mut self, area: Rect, draw: impl FnOnce(&mut Page)) {
         // The canvas is taken out for a moment to be handed to the closure as a part of the page.
-        let (t, lang, pointer, glow, height) = (self.t, self.lang, self.pointer, self.glow, self.height);
+        let (t, lang, pointer, glow) = (self.t, self.lang, self.pointer, self.glow);
+        let (height, scroll) = (self.height, self.scroll);
         let mut inner = Vec::new();
         self.c.clipped(area, |c| {
             let mut p = Page { c, t, lang, pointer, glow, height, scroll, hits: Vec::new() };
-            draw(&mut p, HEADER - scroll);
+            draw(&mut p);
             inner = p.hits;
         });
-        self.hits = hits;
         // Only what is seen can be clicked.
         self.hits.extend(inner.into_iter().filter_map(|h| {
             let (top, end) = (h.rect.y.max(area.y), (h.rect.y + h.rect.h).min(area.y + area.h));
             (top < end).then_some(Hit { rect: Rect { y: top, h: end - top, ..h.rect }, ..h })
         }));
+    }
+
+    /// Draws what may be taller than the room between the header and `bottom`. `whole` is how tall it is.
+    fn scrolled(&mut self, bottom: f32, whole: f32, draw: impl FnOnce(&mut Page, f32)) {
+        let area = Rect::new(0.0, HEADER, WIDTH, (bottom - HEADER).max(0.0));
+        let scroll = self.scroll;
+        self.clipped(area, |p| draw(p, HEADER - scroll));
         if whole > area.h + 1.0 {
             let long = (area.h * area.h / whole).max(24.0);
             let at = area.y + (area.h - long) * (scroll / (whole - area.h)).clamp(0.0, 1.0);
@@ -1493,61 +1550,134 @@ fn buttons(p: &mut Page, s: &State, y: f32, height: f32) {
 
 // ---------------------------------------------------------------- sound
 
-fn sound_parts(s: &Sound) -> [(usize, f32); 3] {
-    [(s.outputs.len(), ROW), (s.apps.len(), APP + 6.0), (s.inputs.len(), ROW)]
+/// How much of a list is seen. Without a chosen device there is nothing to close it to.
+fn unfolded(sound: &Sound, side: Side, picker: Picker) -> f32 {
+    if side.list(sound).1.is_none() { 1.0 } else { picker.seen }
 }
 
-fn sound_content(s: &Sound) -> f32 {
-    sound_parts(s).into_iter().filter(|(count, _)| *count > 0).map(|(n, h)| LABEL + n as f32 * h + 8.0).sum::<f32>()
-        + 4.0
+fn list_height(sound: &Sound, side: Side, picker: Picker) -> f32 {
+    match side.list(sound).0.len() {
+        0 => 0.0,
+        count => ROW + (count - 1) as f32 * ROW * unfolded(sound, side, picker),
+    }
+}
+
+/// The outputs, the programs and the inputs. What is empty has no height.
+fn sound_parts(sound: &Sound, pickers: [Picker; 2]) -> [f32; 3] {
+    let list = |side: Side| list_height(sound, side, pickers[side as usize]);
+    [list(Side::Output), sound.apps.len() as f32 * (APP + 6.0), list(Side::Input)]
+}
+
+/// Some of the parts with their names.
+fn stacked(parts: &[f32]) -> f32 {
+    parts.iter().filter(|h| **h > 0.0).map(|h| LABEL + h + 8.0).sum()
+}
+
+fn sound_content(parts: [f32; 3]) -> f32 {
+    stacked(&parts) + 4.0
 }
 
 pub fn sound_height(s: &State) -> f32 {
-    HEADER + sound_content(s.sound) + FOOTER
+    HEADER + sound_content(sound_parts(s.sound, s.pickers)) + FOOTER
+}
+
+/// Where the page has to be scrolled to show a list. `height` is the one of the window.
+fn scroll_to(parts: [f32; 3], side: Side, scroll: f32, height: f32) -> f32 {
+    let place = if side == Side::Output { 0 } else { 2 };
+    let (top, end) = (stacked(&parts[..place]), stacked(&parts[..=place]) + 4.0);
+    scroll.max(end - (height - HEADER - FOOTER)).min(top)
+}
+
+pub fn scroll_to_list(s: &State, side: Side, scroll: f32, height: f32) -> f32 {
+    scroll_to(sound_parts(s.sound, s.pickers), side, scroll, height)
 }
 
 pub fn sound_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
     let (t, lang) = (sheet.theme, sheet.lang);
     let mut p = Page::new(c, sheet);
     p.header(lang.sound);
-    let sound = s.sound;
-    p.scrolled(p.height - FOOTER, sound_content(sound), |p, top| {
+    let parts = sound_parts(s.sound, s.pickers);
+    p.scrolled(p.height - FOOTER, sound_content(parts), |p, top| {
         let mut y = top;
         for (part, name) in [lang.output, lang.programs, lang.input].into_iter().enumerate() {
-            let (count, step) = sound_parts(sound)[part];
-            if count == 0 {
+            let tall = parts[part];
+            if tall == 0.0 {
                 continue;
             }
             p.c.text(name, CAPTION, MARGIN, y + LABEL / 2.0 - 2.0, Align::Left, t.muted);
             y += LABEL;
-            if part == 1 {
-                for (i, app) in sound.apps.iter().enumerate() {
-                    program(p, s, i, app, y + i as f32 * step);
-                }
-            } else {
-                let (list, chosen) =
-                    if part == 0 { (&sound.outputs, sound.output) } else { (&sound.inputs, sound.input) };
-                p.card(Rect::new(PAD, y, INNER, count as f32 * step));
-                for (i, device) in list.iter().enumerate() {
-                    let action = if part == 0 { Action::Output(i) } else { Action::Input(i) };
-                    let r = Rect::new(PAD, y + i as f32 * step, INNER, step);
-                    let on = chosen == Some(i);
-                    p.button(r, RADIUS, action);
-                    let middle = r.y + step / 2.0;
-                    let color = if on { t.accent } else { t.text };
-                    p.c.text(form(device.form), GLYPH, r.x + 24.0, middle, Align::Center, color);
-                    let font = if on { SMALL.bold() } else { SMALL };
-                    p.line(&device.name, font, (r.x + 46.0, middle), r.w - 46.0 - 44.0, t.text);
-                    if on {
-                        p.c.text(glyph::CHECK, GLYPH, r.x + r.w - 24.0, middle, Align::Center, color);
+            match part {
+                0 => picker(p, s, Side::Output, Rect::new(PAD, y, INNER, tall)),
+                1 => {
+                    for (i, app) in s.sound.apps.iter().enumerate() {
+                        program(p, s, i, app, y + i as f32 * (APP + 6.0));
                     }
                 }
+                _ => picker(p, s, Side::Input, Rect::new(PAD, y, INNER, tall)),
             }
-            y += count as f32 * step + 8.0;
+            y += tall + 8.0;
         }
     });
     p.footer_link(lang.sound_settings, Action::SoundSettings);
     p.hits
+}
+
+/// The card is a hole over the list: closed, it shows the chosen device, and it opens in both directions from there.
+/// Nothing in the list moves against the rest, so the eye doesn't lose the row.
+fn picker(p: &mut Page, s: &State, side: Side, card: Rect) {
+    let (list, chosen) = side.list(s.sound);
+    let picker = s.pickers[side as usize];
+    let (seen, open) = (unfolded(s.sound, side, picker), picker.open || chosen.is_none());
+    let top = card.y - chosen.unwrap_or(0) as f32 * ROW * (1.0 - seen);
+    p.card(card);
+    if seen > 0.0 && seen < 1.0 {
+        p.clipped(card, |p| rows(p, s, side, top));
+    } else if seen == 1.0 {
+        rows(p, s, side, top);
+    } else if let Some(i) = chosen {
+        row(p, s, side, i, card);
+    }
+    // There is something to choose from. While the list moves, the second click of a double one must not hit a device.
+    if list.len() > 1 && chosen.is_some() && !(open && seen == 1.0) {
+        p.hits.push(Hit { rect: card, action: Action::Unfold(side) });
+        p.focus(card, RADIUS, Action::Unfold(side));
+    }
+}
+
+fn rows(p: &mut Page, s: &State, side: Side, top: f32) {
+    for i in 0..side.list(s.sound).0.len() {
+        row(p, s, side, i, Rect::new(PAD, top + i as f32 * ROW, INNER, ROW));
+    }
+}
+
+fn row(p: &mut Page, s: &State, side: Side, i: usize, r: Rect) {
+    let t = p.t;
+    let ((list, chosen), picker) = (side.list(s.sound), s.pickers[side as usize]);
+    let (device, action, seen) = (&list[i], side.device(i), unfolded(s.sound, side, picker));
+    let on = match i {
+        _ if chosen == Some(i) => picker.mark,
+        _ if picker.before == Some(i) => 1.0 - picker.mark,
+        _ => 0.0,
+    };
+    if list.len() > 1 {
+        p.shine(r, RADIUS, action, seen);
+        if picker.open || chosen.is_none() {
+            p.hits.push(Hit { rect: r, action });
+            p.focus(r, RADIUS, action);
+        }
+        if chosen == Some(i) {
+            p.shine(r, RADIUS, Action::Unfold(side), 1.0 - seen);
+        }
+    }
+    let (middle, end) = (r.y + ROW / 2.0, r.x + r.w - 24.0);
+    // A closed list has nothing to tell the chosen device from.
+    let color = t.text.mix(t.accent, on * seen);
+    p.c.text(form(device.form), GLYPH, r.x + 24.0, middle, Align::Center, color);
+    p.line(&device.name, SMALL, (r.x + 46.0, middle), r.w - 46.0 - 44.0, t.text);
+    if list.len() > 1 {
+        p.c.text(glyph::CHECK, GLYPH, end, middle, Align::Center, t.accent.fade(on * seen));
+        p.c.text(glyph::UNFOLD, Font::icon(10.0), end, middle, Align::Center, t.muted.fade(on * (1.0 - seen)));
+    }
 }
 
 fn program(p: &mut Page, s: &State, i: usize, app: &audio::App, y: f32) {
@@ -1881,6 +2011,41 @@ mod tests {
         assert_eq!(ends(&Track { video: true, ..music }), [Some(Action::Jump(-10)), Some(Action::Jump(30))]);
         let line = Rect::new(100.0 - AROUND, 0.0, 100.0 + 2.0 * AROUND, 24.0);
         assert_eq!([90.0, 100.0, 150.0, 250.0].map(|x| seek_at(line, x)), [0.0, 0.0, 0.5, 1.0]);
+    }
+
+    #[test]
+    fn a_list_shows_itself_where_it_is_scrolled_to() {
+        let device = || audio::Device { id: String::new(), name: String::new(), form: Form::Speakers };
+        let sound = |outputs, inputs| Sound {
+            outputs: (0..outputs).map(|_| device()).collect(),
+            inputs: (0..inputs).map(|_| device()).collect(),
+            output: Some(0),
+            input: Some(0),
+            ..Sound::default()
+        };
+        let (closed, open) = (Picker::CLOSED, Picker::OPEN);
+        let many = sound(12, 12);
+        let both = |s: &Sound, pickers: [Picker; 2]| {
+            let tall = Side::ALL.map(|side| list_height(s, side, pickers[side as usize]));
+            (tall[0], tall[1])
+        };
+        assert_eq!(both(&many, [closed, open]), (ROW, 12.0 * ROW));
+        assert_eq!(both(&sound(1, 0), [open, open]), (ROW, 0.0));
+        // Nothing to close the list to.
+        assert_eq!(both(&Sound { output: None, ..many.clone() }, [closed, closed]).0, 12.0 * ROW);
+        // A device that has gone away is not chosen any more.
+        assert_eq!(Side::Output.list(&Sound { output: Some(20), ..many.clone() }).1, None);
+
+        let height = 400.0;
+        let room = height - HEADER - FOOTER;
+        let parts = sound_parts(&many, [closed, open]);
+        let to = scroll_to(parts, Side::Input, 0.0, height);
+        // Taller than the window: from its name on.
+        assert_eq!(to, LABEL + ROW + 8.0);
+        let parts = sound_parts(&sound(12, 5), [closed, open]);
+        let to = scroll_to(parts, Side::Input, 0.0, height);
+        assert_eq!(to, (sound_content(parts) - room).max(0.0));
+        assert_eq!(scroll_to(parts, Side::Output, 30.0, height), 0.0);
     }
 
     #[test]

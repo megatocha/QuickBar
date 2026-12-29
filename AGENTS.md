@@ -61,4 +61,4 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 
 ## What nobody has checked yet
 
-The live window: Win+A, clicks on the icons, connecting headphones, night light, do not disturb, the sun on a taskbar with a battery, the buttons of the player: shuffle, repeat, speed, jumps, switching between players and bringing the window of a program to the front. Until now the reading of the system, the wheel over the icons, the pictures and the unit tests have been checked. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen.
+The live window: Win+A, clicks on the icons, the lists of devices that open on the page with the sound, connecting headphones, night light, do not disturb, the sun on a taskbar with a battery, the buttons of the player: shuffle, repeat, speed, jumps, switching between players and bringing the window of a program to the front. Until now the reading of the system, the wheel over the icons, the pictures and the unit tests have been checked. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen.

@@ -17,7 +17,8 @@ use quickbar::screens::{Dial, Screen};
 use quickbar::settings::{Kind, Settings};
 use quickbar::tray::Zone;
 use quickbar::ui::{
-    self, Action, Change, Charge, Desk, Flag, Held, Hit, Knob, Patch, Pointer, Sheet, Sign, Speaker, State, Veil,
+    self, Action, Change, Charge, Desk, Flag, Held, Hit, Knob, Patch, Picker, Pointer, Sheet, Side, Sign, Speaker,
+    State, Veil,
 };
 use shared::{Picture, save};
 use std::path::Path;
@@ -207,6 +208,7 @@ impl World {
             level: self.sound.volume.map_or(0.0, |v| v.level),
             microphone: self.sound.microphone.map_or(0.0, |v| v.level),
             apps: &[],
+            pickers: [Picker::CLOSED; 2],
             monitors: self.monitors.list(),
             own: 0,
             charge: self.charge,
@@ -402,6 +404,20 @@ fn main() -> windows::core::Result<()> {
         let press = Pointer { hover: Some(Action::Button(Kind::Night)), pressed: true, focus: None };
         all.push(("change".into(), draw(ui::main_height(&s), press, &|c, sheet| ui::main_page(c, sheet, &change))));
         all.push(("sound".into(), draw(ui::sound_height(&s), none, &|c, sheet| ui::sound_page(c, sheet, &s))));
+        // The lists of devices: open, on the way there, and closing with another device chosen.
+        let half = |open| Picker { seen: 0.5, open, ..Picker::CLOSED };
+        let chosen = Picker { before: Some(0), mark: 0.7, ..half(false) };
+        for (name, output, pickers, hover) in [
+            ("sound-over", 1, [Picker::CLOSED; 2], Some(Action::Unfold(Side::Output))),
+            ("sound-open", 1, [Picker::OPEN, Picker::CLOSED], Some(Action::Output(2))),
+            ("sound-half", 1, [half(true), Picker::CLOSED], None),
+            ("sound-chosen", 2, [chosen, Picker::CLOSED], None),
+            ("sound-input", 0, [Picker::CLOSED, Picker::OPEN], None),
+        ] {
+            let sound = Sound { output: Some(output), ..whole.sound.clone() };
+            let (s, pointer) = (State { sound: &sound, pickers, ..s }, Pointer { hover, focus: hover, ..none });
+            all.push((name.into(), draw(ui::sound_height(&s), pointer, &|c, sheet| ui::sound_page(c, sheet, &s))));
+        }
         all.push(("devices".into(), draw(ui::devices_height(&s), none, &|c, sheet| ui::devices_page(c, sheet, &s))));
         all.push(("settings".into(), draw(ui::SETTINGS_HEIGHT, none, &|c, sheet| ui::settings_page(c, sheet, &s))));
         // The mark on its way to the other option.

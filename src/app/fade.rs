@@ -55,8 +55,8 @@ impl App {
     pub(super) fn compare(&mut self) {
         let told = Some(self.told());
         let before = std::mem::replace(&mut self.told, told);
-        // A page that slides moves everything anyway.
-        if before.is_none() || before == told || self.turn.running() {
+        // A page that slides and a list that opens move everything anyway.
+        if before.is_none() || before == told || self.turn.running() || self.folds.iter().any(|f| f.seen.running()) {
             return;
         }
         if let Some(canvas) = &self.canvas {
