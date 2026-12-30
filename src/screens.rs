@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use windows::Win32::Devices::Display::*;
-use windows::Win32::Foundation::{ERROR_SUCCESS, LPARAM, RECT};
+use windows::Win32::Foundation::{ERROR_SUCCESS, INVALID_HANDLE_VALUE, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::*;
 use windows::core::BOOL;
 
@@ -191,7 +191,7 @@ fn open(way: Way, desk: &Desk) -> Option<(Device, f32)> {
                 let device = Device::External(ddc);
                 return device.read().map(|level| (device, level));
             }
-            Err(back) => handle = back,
+            Err(back) => handle = back?,
         }
     }
     None
@@ -321,8 +321,10 @@ fn handles(monitor: HMONITOR) -> Vec<Option<Handle>> {
         if GetPhysicalMonitorsFromHMONITOR(monitor, &mut list).is_err() {
             return Vec::new();
         }
-        // The structure is packed: its fields can only be copied. An empty handle has been seen as 0 too.
-        let handle = |m: &PHYSICAL_MONITOR| Some(m.hPhysicalMonitor).filter(|h| !h.is_invalid()).map(Handle::new);
+        // The structure is packed: its fields can only be copied. The first monitor a program asks for has the handle 0,
+        // and it is as good as any other. `Ddc::open` tells it from an empty one.
+        let handle = |m: &PHYSICAL_MONITOR| Some(m.hPhysicalMonitor).filter(|h| *h != INVALID_HANDLE_VALUE);
+        let handle = |m| handle(m).map(Handle::new);
         list.iter().map(handle).collect()
     }
 }

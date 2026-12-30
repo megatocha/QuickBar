@@ -35,12 +35,16 @@ impl Drop for Handle {
 }
 
 impl Ddc {
-    /// Finds where this monitor keeps the brightness. On a failure gives the handle back, to try later.
-    pub fn open(handle: Handle) -> Result<Self, Handle> {
+    /// Finds where this monitor keeps the brightness. On a failure gives the handle back, to try later. If there is
+    /// no monitor behind it, trying again is of no use, and nothing comes back.
+    pub fn open(handle: Handle) -> Result<Self, Option<Handle>> {
         let found = CODES.into_iter().find_map(|code| get(handle.0, code).map(|(_, max)| (code, max)));
         match found {
             Some((code, max)) => Ok(Self { handle, code, max: max.max(1) }),
-            None => Err(handle),
+            None => {
+                let empty = unsafe { GetLastError() }.0 == ERROR_GRAPHICS_INVALID_PHYSICAL_MONITOR_HANDLE.0 as u32;
+                Err((!empty).then_some(handle))
+            }
         }
     }
 
@@ -91,4 +95,15 @@ fn noise(error: WIN32_ERROR) -> bool {
     ]
     .iter()
     .any(|e| e.0 as u32 == error.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nobody_waits_for_an_empty_handle() {
+        // Windows numbers the monitors of a program from zero, and there are never so many.
+        assert!(matches!(Ddc::open(Handle::new(HANDLE(0xBAD0 as _))), Err(None)));
+    }
 }
