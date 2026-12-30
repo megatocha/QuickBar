@@ -5,7 +5,6 @@
 use super::*;
 use crate::monitors::Talk;
 use crate::ui::Charge;
-use barkit::gfx::{Color, Image, Rect};
 
 /// How tall the edge is where the old frame begins.
 const SOFT: f32 = 14.0;
@@ -31,33 +30,26 @@ impl Fade {
         if part <= 0.0 || self.before.len() != canvas.pixels().len() / 4 {
             return;
         }
-        let down = (down * canvas.scale).round() as isize * width as isize;
-        let mut pixels = canvas.pixels().as_chunks::<4>().0.to_vec();
-        let rows = |y: f32| (y * canvas.scale).round();
+        let scale = canvas.scale;
+        let down = (down * scale).round() as isize * width as isize;
+        let rows = |y: f32| (y * scale).round();
         // The line is soft: the colors behind the names and under them change at different speeds.
         let seen = |y: usize| from.map_or(1.0, |from| ((y as f32 - rows(from - SOFT)) / rows(SOFT)).clamp(0.0, 1.0));
-        for (y, row) in pixels.chunks_mut(width).enumerate() {
-            let part = (part * seen(y) * 256.0) as i32;
+        for (y, row) in canvas.pixels_mut().as_chunks_mut::<4>().0.chunks_mut(width).enumerate() {
+            let part = (part * seen(y) * 256.0) as u32;
             if part > 0 {
                 melt(row, &self.before, down - (y * width) as isize, part);
             }
         }
-        let image = Image { width, height: canvas.height as usize, pixels };
-        let whole = Rect::new(0.0, 0.0, width as f32 / canvas.scale, canvas.height as f32 / canvas.scale);
-        canvas.drop = 0.0;
-        canvas.paint(Color(0.0, 0.0, 0.0, 0.0), |c| c.image(&image, whole, 0.0));
     }
 }
 
 /// `part` of 256 is the old picture, shifted by `down` pixels. Where it has nothing, the new one stays.
-fn melt(new: &mut [[u8; 4]], old: &[[u8; 4]], down: isize, part: i32) {
+fn melt(new: &mut [[u8; 4]], old: &[[u8; 4]], down: isize, part: u32) {
     for (i, pixel) in new.iter_mut().enumerate() {
         let Some(before) = i.checked_add_signed(-down).and_then(|i| old.get(i)) else { continue };
         if pixel != before {
-            *pixel = std::array::from_fn(|k| {
-                let (from, to) = (before[k] as i32, pixel[k] as i32);
-                (to + (((from - to) * part + 128) >> 8)) as u8
-            });
+            *pixel = turn::mix(*pixel, *before, part);
         }
     }
 }

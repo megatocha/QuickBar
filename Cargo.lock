@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "barkit"
 version = "0.1.0"
-source = "git+https://github.com/megatocha/barkit#42902e9deba560b0bc3a46184584c6100964ad22"
+source = "git+https://github.com/megatocha/barkit#f5887142ab66d3594f191303d7dd70614883a36a"
 dependencies = [
  "windows",
  "windows-core",
@@ -14,7 +14,7 @@ dependencies = [
 [[package]]
 name = "barkit-res"
 version = "0.1.0"
-source = "git+https://github.com/megatocha/barkit#42902e9deba560b0bc3a46184584c6100964ad22"
+source = "git+https://github.com/megatocha/barkit#f5887142ab66d3594f191303d7dd70614883a36a"
 
 [[package]]
 name = "proc-macro2"
