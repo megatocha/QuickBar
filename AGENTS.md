@@ -55,8 +55,8 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 - **Stay light.** The exe is under 1 MB, no processor time while nothing changes. No new dependencies, no timers that poll, no redrawing of what hasn't changed. Changes in Windows are followed only while the window is open.
 - **The interface never waits.** Every source is a thread that takes commands and posts `WM_NEWS`. The window opens with what was known before, shows a click at once and corrects itself when the answer comes.
 - **Only the brightness is written to monitors**: codes 0x10, 0x13 and 0x6B. Another code may break the settings of somebody's monitor.
-- **The only requests to the network are updates**, in `update` of barkit, and with updates turned off there are none. Both READMEs promise that.
-- **An update must not be noticed.** The program restarts by itself only when nothing that lives in its memory is lost, see `try_restart`.
+- **The only requests to the network are updates**, in `update` of barkit, and with updates turned off there are none until somebody clicks the version in the settings. Both READMEs promise that.
+- **An update must not be noticed.** The program restarts by itself only when nothing that lives in its memory is lost, see `try_restart`. A click on the version restarts at once, but not over "Keep awake" or a brightness set by hand: they need a second click.
 - **The hook does nothing but look at the key.** While it thinks, the whole system waits.
 - **The strip with the languages never takes the focus.** The language changes in the window that has it, and Windows hands it on to the rest. A click inside the taskbar does take it, so the badge gives it back at once. A press goes to the next language of the list, like in Windows: the owner is used to it. The languages never change places. A quick press shows the small strip, and it grows only while the keys are held.
 - **The color of the taskbar is never measured.** It changes with every window that comes to the front, and a measured patch is always late. The compositor wipes the icons itself, see `wipe.rs`. If it can't, the icons of Windows stay and there is no sun.

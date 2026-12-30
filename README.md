@@ -110,7 +110,7 @@ The program is young. The reading of the system, the wheel over the icons, chang
 
 It needs Windows 11 on a 64-bit x86 processor.
 
-New versions install themselves: QuickBar looks for them on GitHub every four hours and restarts when its window is closed and nothing runs in full screen. This can be turned off in the settings. Version 0.1.0 could not do it yet: close it and replace the exe with the one from the [releases page](https://github.com/megatocha/QuickBar/releases).
+New versions install themselves: QuickBar looks for them on GitHub every four hours and restarts when its window is closed and nothing runs in full screen. This can be turned off in the settings. A click on the version there looks for a new one at once, installs it and restarts. Version 0.1.0 could not do it yet: close it and replace the exe with the one from the [releases page](https://github.com/megatocha/QuickBar/releases).
 
 To remove it, turn off "Start with Windows", press "Close QuickBar" in the settings and delete the exe together with the folder `%APPDATA%\QuickBar`.
 
@@ -121,7 +121,7 @@ The exe has no code signing certificate, so Windows may show "Windows protected 
 - The SHA-256 is in the description of every release. Compare it with `Get-FileHash QuickBar.exe`
 - The code is all here, and `./build.ps1` builds the program from it.
 - To catch Win+A and the keys for the languages, the program gets every key press from Windows, looks only for these combinations and keeps nothing: [src/keys.rs](src/keys.rs). With all of them turned off in the settings it doesn't get them.
-- It doesn't ask for administrator rights. It goes to the network only for updates: it asks GitHub for the latest release and checks the SHA-256 of what it has downloaded. With "Update automatically" turned off there are no requests at all.
+- It doesn't ask for administrator rights. It goes to the network only for updates: it asks GitHub for the latest release and checks the SHA-256 of what it has downloaded. With "Update automatically" turned off there are no requests until you click the version in the settings.
 
 ## What it does not do
 

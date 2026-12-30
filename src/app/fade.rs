@@ -101,6 +101,7 @@ impl App {
                 (&o.program.id, &o.title, &o.artist, o.playing).hash(&mut h);
             }
         }
+        self.news.as_ref().map(std::mem::discriminant).hash(&mut h);
         let s = &self.store.settings;
         s.fine.hash(&mut h);
         let point = |a: &Option<Action>| matches!(a, Some(Action::Point(_)));

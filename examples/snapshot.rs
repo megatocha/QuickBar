@@ -7,6 +7,7 @@ mod shared;
 
 use barkit::gfx::{Align, Canvas, Color, Font, Gfx, Image, Rect};
 use barkit::theme::Theme;
+use barkit::update::News;
 use quickbar::audio::{App, Device as Output, Form, Sound, Volume};
 use quickbar::bluetooth::{Bluetooth, Device, Kind as DeviceKind, Link};
 use quickbar::keys::Pair;
@@ -211,7 +212,7 @@ impl World {
             change: None,
             position: self.position,
             updates: true,
-            newer: None,
+            news: None,
             network: &self.network,
             bluetooth: &self.bluetooth,
             level: self.sound.volume.map_or(0.0, |v| v.level),
@@ -469,8 +470,15 @@ fn main() -> windows::core::Result<()> {
             draw(ui::settings_height(true), none, &|c, sheet| ui::settings_page(c, sheet, &s)),
         ));
         // A version that could not be installed, on a screen that is too low for the page.
-        let newer = State { newer: Some("99.0.0"), ..s };
+        let newer = State { news: Some(&News::Available("99.0.0".into())), ..s };
         all.push(("settings-low".into(), draw(420.0, none, &|c, sheet| ui::settings_page(c, sheet, &newer))));
+        for (name, news) in
+            [("looking", News::Looking), ("latest", News::Latest), ("silent", News::Failed), ("ready", News::Installed)]
+        {
+            let told = State { news: Some(&news), ..s };
+            let page = draw(ui::settings_height(true), none, &|c, sheet| ui::settings_page(c, sheet, &told));
+            all.push((format!("settings-{name}"), page));
+        }
         // The mark on its way to the other option.
         let mut flags = whole.flags;
         flags[Flag::Accent.index()] = 0.5;

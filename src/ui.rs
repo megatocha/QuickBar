@@ -18,6 +18,7 @@ use crate::network::{Network, Reach};
 use crate::settings::{Kind, STEPS, Settings};
 use barkit::gfx::{Align, Canvas, Color, Font, Gfx, Image, Rect};
 use barkit::theme::Theme;
+use barkit::update::News;
 use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
@@ -79,6 +80,8 @@ const GIVE: f32 = 1.5;
 /// How far a track slides when it changes.
 const SONG: f32 = 16.0;
 const GLYPH: Font = Font::icon(16.0);
+/// The room for the sign after the version.
+const SIGN: f32 = 18.0;
 const LARGE: Font = Font::icon(18.0);
 
 mod glyph {
@@ -128,6 +131,10 @@ mod glyph {
     pub const GAMEPAD: &str = "\u{E7FC}";
     pub const CLOCK: &str = "\u{E823}";
     pub const RESUME: &str = "\u{E72C}";
+    pub const LOOKING: &str = "\u{E895}";
+    pub const LATEST: &str = "\u{E73E}";
+    pub const NO_ANSWER: &str = "\u{E7BA}";
+    pub const RESTART: &str = "\u{E777}";
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -217,8 +224,8 @@ pub enum Action {
     Point(usize),
     /// None follows Windows.
     Language(Option<Lang>),
-    /// The page with all versions of the program.
-    OpenReleases,
+    /// Looks for a new version of the program.
+    Version,
     Quit,
 }
 
@@ -432,8 +439,8 @@ pub struct State<'a> {
     pub position: f64,
     /// This exe can update itself.
     pub updates: bool,
-    /// A newer version that could not be installed by itself.
-    pub newer: Option<&'a str>,
+    /// What is known about a new version.
+    pub news: Option<&'a News>,
     pub network: &'a Network,
     pub bluetooth: &'a Bluetooth,
     /// Levels that the sliders show on their way to the real ones.
@@ -1852,18 +1859,38 @@ pub fn settings_height(updates: bool) -> f32 {
     HEADER + settings_content(updates) + FOOTER
 }
 
+/// The version of the program and a mark that tells what is known about a new one.
+fn version(news: Option<&News>) -> (String, Option<&'static str>) {
+    let now = PROGRAM.version;
+    let mark = match news {
+        None => None,
+        Some(News::Available(newer)) => return (format!("{now} → {newer}"), None),
+        Some(News::Looking) => Some(glyph::LOOKING),
+        Some(News::Latest) => Some(glyph::LATEST),
+        Some(News::Failed) => Some(glyph::NO_ANSWER),
+        Some(News::Installed) => Some(glyph::RESTART),
+    };
+    (now.into(), mark)
+}
+
+/// There is a new version, and a click does something about it.
+fn fresh(news: Option<&News>) -> bool {
+    matches!(news, Some(News::Available(_) | News::Installed))
+}
+
 pub fn settings_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
     let (t, lang) = (sheet.theme, sheet.lang);
     let mut p = Page::new(c, sheet);
     let title = p.header(lang.settings);
-    let (version, ink) = match s.newer {
-        Some(newer) => (format!("{} → {newer}", PROGRAM.version), t.accent),
-        None => (PROGRAM.version.into(), t.muted),
-    };
+    let ((version, mark), ink) = (version(s.news), if fresh(s.news) { t.accent } else { t.muted });
     let (x, y) = (title + 10.0, HEADER / 2.0 + 1.0);
     let width = p.c.measure(&version, CAPTION).ceil();
-    p.button(Rect::new(x - 6.0, y - 12.0, width + 12.0, 24.0), 6.0, Action::OpenReleases);
+    let whole = width + if mark.is_some() { SIGN } else { 0.0 };
+    p.button(Rect::new(x - 6.0, y - 12.0, whole + 12.0, 24.0), 6.0, Action::Version);
     p.c.text(&version, CAPTION, x, y, Align::Left, ink);
+    if let Some(mark) = mark {
+        p.c.text(mark, Font::icon(12.0), x + whole, y, Align::Right, ink);
+    }
     p.icon_button(glyph::LANGUAGE, (RIGHT - 7.0, HEADER / 2.0), Action::OpenLanguages, t.text);
     p.scrolled(p.height - FOOTER, settings_content(s.updates), |p, top| settings_rows(p, s, top));
     p.footer_link(lang.quit, Action::Quit);
@@ -2206,6 +2233,10 @@ mod tests {
             let colors = segment(&gfx, lang.neutral) + segment(&gfx, lang.accent);
             check(lang.slider_color, BODY, whole - colors - 14.0);
             [lang.settings, lang.schedule, lang.brightness].iter().for_each(|text| check(text, TITLE, 200.0));
+            let header = RIGHT - 28.0 - (MARGIN + 44.0) - gfx.width(lang.settings, TITLE);
+            // A newer version takes more room than any mark.
+            let longest = version(Some(&News::Available("10.10.10".into()))).0;
+            check(&longest, CAPTION, header);
             check(lang.no_devices, SMALL, INNER - 24.0);
             check(lang.other_players, CAPTION, whole);
             check(&fill(lang.open_program, [("app", "Media Player")]), SMALL, whole);

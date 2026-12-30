@@ -514,6 +514,21 @@ impl App {
         }
     }
 
+    /// A click on the version. Where the program can't replace itself, the page with the releases has to do.
+    fn ask_for_update(&mut self) {
+        match (&self.updater, &self.news) {
+            (None, _) | (_, Some(News::Available(_))) => self.leave(PROGRAM.releases()),
+            (_, Some(News::Looking)) => {}
+            (_, Some(News::Installed)) => self.restart_now(),
+            (Some(updater), _) => self.news = Some(updater.look()),
+        }
+    }
+
+    fn restart_now(&mut self) {
+        self.restart = true;
+        unsafe { PostQuitMessage(0) };
+    }
+
     fn try_restart(&mut self) {
         // Only this program keeps the computer awake, and only it knows about the brightness set by hand. When
         // any of it ends, `restart_soon` is called again.
@@ -522,8 +537,7 @@ impl App {
         }
         // Nobody tells when a game is over, so the timer goes on.
         if !shell::fullscreen_app() {
-            self.restart = true;
-            unsafe { PostQuitMessage(0) };
+            self.restart_now();
         }
     }
 
@@ -546,8 +560,12 @@ impl App {
 
     fn receive(&mut self) {
         if let Some(news) = self.updater.as_ref().and_then(Updater::news) {
-            self.news = Some(news);
+            let asked = self.news.replace(news) == Some(News::Looking);
             self.stale = true;
+            // Whoever has asked waits for it. But what would be lost goes only after another click.
+            if asked && self.news == Some(News::Installed) && self.whole() && !self.awake && !self.by_hand() {
+                self.restart_now();
+            }
             self.restart_soon();
         }
         if let Some(sound) = self.from.audio.news() {
@@ -775,6 +793,8 @@ impl App {
         }
         self.home = Some(bar);
         self.light_from = Page::Main;
+        // The answer of the last time says nothing about now.
+        self.news.take_if(|news| matches!(news, News::Latest | News::Failed));
         (self.page, self.turn, self.settled, self.scroll) = (page, None, false, Tween::at(0.0));
         (self.pointer, self.captured, self.carried) = (Pointer::default(), None, None);
         (self.grip, self.pull, self.held, self.seeking) = (Tween::at(0.0), Tween::at(0.0), None, None);
@@ -926,10 +946,7 @@ impl App {
             }),
             position: self.seeking.unwrap_or_else(|| self.track.as_ref().map_or(0.0, Track::position)),
             updates: self.updater.is_some(),
-            newer: match &self.news {
-                Some(News::Available(version)) => Some(version),
-                _ => None,
-            },
+            news: self.news.as_ref(),
             network: &self.network,
             bluetooth: &self.bluetooth,
             level: self.level.value(),
@@ -1306,7 +1323,7 @@ impl App {
             Action::Sun(_) => self.turn_page(Page::Light),
             Action::Back => self.turn_page(self.parent()),
             Action::Resume => self.resume(),
-            Action::OpenReleases => self.leave(PROGRAM.releases()),
+            Action::Version => self.ask_for_update(),
             Action::Quit => return unsafe { PostQuitMessage(0) },
             Action::Finer(knob, more) => {
                 if !std::mem::take(&mut self.repeated) {
