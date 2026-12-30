@@ -87,8 +87,8 @@ impl App {
             }
         }
         self.tick();
-        // There may be a sun on the taskbar now, and it needs a color behind it.
-        self.look_behind_soon();
+        // There may be a sun on the taskbar now.
+        self.paint_cover();
     }
 
     /// Does what the schedule wants and sleeps until it wants something else.

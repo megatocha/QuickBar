@@ -6,6 +6,7 @@ mod cover;
 mod fade;
 mod light;
 mod strip;
+mod wipe;
 
 use crate::PROGRAM;
 use crate::audio::{self, Audio, Sound, stepped};
@@ -46,6 +47,7 @@ use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
+use wipe::Wipe;
 
 pub const HUB_CLASS: PCWSTR = w!("QuickBar.Hub");
 const FLYOUT_CLASS: PCWSTR = w!("QuickBar.Flyout");
@@ -57,8 +59,8 @@ const WM_KEYS: u32 = WM_APP + 2;
 const WM_NEWS: u32 = WM_APP + 3;
 /// The clock area has moved.
 const WM_LAYOUT: u32 = WM_APP + 4;
-/// What is behind the taskbar may have changed. 1 means another window came to the front.
-const WM_BEHIND: u32 = WM_APP + 5;
+/// Another window came to the front.
+const WM_FRONT: u32 = WM_APP + 5;
 
 const STARTUP: Startup = Startup(w!("QuickBar"));
 
@@ -66,7 +68,6 @@ const TIMER_PEEK: usize = 1;
 const TIMER_AROUND: usize = 2;
 const TIMER_SECOND: usize = 3;
 const TIMER_SCHEDULE: usize = 4;
-const TIMER_BEHIND: usize = 5;
 const TIMER_LOOK: usize = 6;
 const TIMER_LOUPE: usize = 7;
 const TIMER_REPEAT: usize = 8;
@@ -354,6 +355,7 @@ pub fn run(store: Store, updates: Option<Fetch>) -> Result<Exit> {
             });
         }
         cover::register(instance, cursor);
+        wipe::register(instance);
         badge::register(instance, cursor);
         let window = |extended, class, style| {
             let (name, instance) = (w!("QuickBar"), Some(instance));
@@ -881,7 +883,6 @@ impl App {
         self.home = None;
         self.lights.monitors.settle();
         self.remember();
-        self.look_behind_soon();
         self.radio_watch = None;
         self.drop_layer();
         self.gfx.forget();
@@ -1443,10 +1444,7 @@ impl App {
             Action::Fine => s.fine = !s.fine,
             Action::LightSlider => s.light = !s.light,
             Action::Together => s.together = !s.together,
-            Action::SunIcon => {
-                s.sun = !s.sun;
-                self.look_behind_soon();
-            }
+            Action::SunIcon => s.sun = !s.sun,
             // It has been moved or removed already.
             Action::Point(_) => self.tick(),
             Action::SmallerStep => s.change_step(false),
@@ -1982,7 +1980,6 @@ impl App {
         self.redraw_badge();
         self.redraw_strip();
         self.catch_keys();
-        self.look_behind_soon();
         self.stale = true;
         self.look_around_soon();
     }
@@ -2025,9 +2022,8 @@ unsafe extern "system" fn hub_proc(window: HWND, msg: u32, wparam: WPARAM, lpara
         }
         WM_OPEN => app.show(Page::Main),
         WM_LAYOUT => app.layout_changed(),
-        WM_BEHIND => {
-            app.look_behind_soon();
-            if wparam.0 == 1 && app.strip.loose() {
+        WM_FRONT => {
+            if app.strip.loose() {
                 app.close_strip();
             }
         }
@@ -2045,7 +2041,6 @@ unsafe extern "system" fn hub_proc(window: HWND, msg: u32, wparam: WPARAM, lpara
             }
             TIMER_SECOND => app.stale = true,
             TIMER_SCHEDULE => app.tick(),
-            TIMER_BEHIND => app.look_behind(),
             TIMER_LOOK => app.look_for_screens(),
             TIMER_LOUPE => app.look_closer(),
             TIMER_REPEAT => app.press_again(),

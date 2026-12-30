@@ -6,12 +6,9 @@ use crate::network::Reach;
 use crate::tray::{Icons, Zone};
 use crate::ui::{Patch, Sign, Veil};
 use barkit::gfx::Color;
-use windows::Win32::Graphics::Gdi::*;
 
 const COVER_CLASS: PCWSTR = w!("QuickBar.Cover");
 
-/// Windows move with an animation, and the taskbar shows a blurred picture of what is behind it.
-const BEHIND_MS: u32 = 400;
 /// One icon turns into another.
 const TURN_MS: f32 = 200.0;
 /// How many places of the icons are remembered.
@@ -26,6 +23,8 @@ enum Half {
 pub(super) struct Cover {
     pub bar: Taskbar,
     pub window: HWND,
+    /// Takes the icons of Windows away. Without it ours would lie over them, so then there are none.
+    wipe: Option<Wipe>,
     /// In pixels from the beginning of this window.
     icons: Option<Icons>,
     start: i32,
@@ -42,8 +41,6 @@ pub(super) struct Cover {
     /// Where the icons were for every place of the clock area. A bell or a program that hides moves them back
     /// and forth, and the way back is known at once.
     places: Vec<(i32, Icons)>,
-    /// The colors of the taskbar on both sides of the network icon and of the sound icon.
-    behind: Option<[[Color; 2]; 2]>,
     /// What it shows now, to draw only what has changed.
     drawn: Option<([f32; 5], ui::Speaker)>,
 }
@@ -132,6 +129,7 @@ impl App {
         // Without the icons there is nothing to cover, and their own clicks must go through.
         let Some(icons) = icons.filter(|_| !bar.vertical() && self.store.settings.tray) else {
             cover.canvas = None;
+            cover.wipe.iter().for_each(Wipe::hide);
             let _ = unsafe { ShowWindow(cover.window, SW_HIDE) };
             return;
         };
@@ -140,17 +138,30 @@ impl App {
         if cover.canvas.as_ref().is_none_or(|c| (c.width, c.height, c.scale) != (w, h, cover.bar.scale)) {
             cover.canvas = Canvas::new(&self.gfx, w, h, cover.bar.scale).ok();
         }
-        // The colors of the old place do until the new ones are known.
         cover.drawn = None;
         let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
         let _ = unsafe { SetWindowPos(cover.window, Some(HWND_TOP), cover.start, 0, w, h, flags) };
+        self.place_wipe();
         self.paint_cover();
-        self.look_behind_soon();
+    }
+
+    fn place_wipe(&mut self) {
+        let dark = self.theme.dark;
+        let Some(cover) = &mut self.cover else { return };
+        let (Some(icons), Some(wipe)) = (cover.icons.filter(|_| cover.canvas.is_some()), &mut cover.wipe) else {
+            return;
+        };
+        let here = |icon: Zone| Zone { start: icon.start - cover.start, end: icon.end - cover.start };
+        let zones = [icons.network.map(here), Some(here(icons.sound))];
+        if wipe.place(cover.window, icons.button, &cover.bar, zones, dark).is_err() {
+            cover.wipe = None;
+        }
     }
 
     /// The monitor whose brightness the left half changes. None gives the whole button to the sound.
     fn sunny(&self) -> Option<usize> {
         let cover = self.cover.as_ref().filter(|_| self.store.settings.sun)?;
+        cover.wipe.as_ref()?;
         cover.icons?.network?;
         let i = self.monitor_of(&cover.bar)?;
         self.lights.monitors.list().get(i).filter(|m| m.state != Talk::Silent).map(|_| i)
@@ -163,6 +174,7 @@ impl App {
 
     /// The colors have changed.
     pub(super) fn redraw_cover(&mut self) {
+        self.place_wipe();
         self.cover.iter_mut().for_each(|c| c.drawn = None);
         self.paint_cover();
     }
@@ -176,9 +188,8 @@ impl App {
         let speaker = ui::Speaker::new(&self.flags.map(|t| t.value()));
         let Some(cover) = &mut self.cover else { return };
         let (Some(canvas), Some(icons)) = (&mut cover.canvas, cover.icons) else { return };
-        let known = cover.behind.is_some();
-        cover.sun.go((known && level.is_some()) as u8 as f32, TURN_MS);
-        cover.silence.go((known && silent) as u8 as f32, TURN_MS);
+        cover.sun.go(level.is_some() as u8 as f32, TURN_MS);
+        cover.silence.go((silent && cover.wipe.is_some()) as u8 as f32, TURN_MS);
         if let Some(level) = level {
             cover.low.go((level < 50.0) as u8 as f32, TURN_MS);
         }
@@ -195,41 +206,14 @@ impl App {
         cover.drawn = Some((now, speaker));
         let [hover, press, sun, low, silence] = now;
         let here = |icon: Zone| Zone { start: icon.start - cover.start, end: icon.end - cover.start };
-        let patch = |sign, seen, icon: Option<Zone>, side: usize| {
-            Some(Patch { sign, seen, icon: here(icon?), behind: cover.behind?[side] })
-        };
-        let patches =
-            [patch(Sign::Sun(low), sun, icons.network, 0), patch(Sign::Silence, silence, Some(icons.sound), 1)];
+        let patch = |sign, seen, icon: Option<Zone>| Some(Patch { sign, seen, icon: here(icon?) });
+        let patches = [patch(Sign::Sun(low), sun, icons.network), patch(Sign::Silence, silence, Some(icons.sound))];
+        cover.wipe.iter_mut().for_each(|w| w.show([sun, silence]));
         // The mouse goes through what is fully transparent, so there is always a little of something.
         canvas.paint(Color::hex(0x000000, 1.5 / 255.0), |c| {
             ui::veil(c, &self.theme, Veil { hover, press, patches, sound: here(icons.sound), speaker });
         });
         let _ = canvas.present_layered(cover.window);
-    }
-
-    /// Many events in a row make one look.
-    pub(super) fn look_behind_soon(&self) {
-        if self.cover.as_ref().is_some_and(|c| c.canvas.is_some()) {
-            self.set_timer(TIMER_BEHIND, BEHIND_MS);
-        }
-    }
-
-    /// Looks what color the taskbar has now next to the icons.
-    pub(super) fn look_behind(&mut self) {
-        self.stop_timer(TIMER_BEHIND);
-        let opened = self.whole();
-        let Some(cover) = &mut self.cover else { return };
-        let Some(icons) = cover.icons else { return };
-        // The highlight would get into the picture.
-        if opened || cover.hover.value() > 0.0 {
-            return;
-        }
-        let Some(sound) = beside(cover, icons.sound) else { return };
-        let behind = [icons.network.and_then(|icon| beside(cover, icon)).unwrap_or(sound), sound];
-        if cover.behind != Some(behind) {
-            (cover.behind, cover.drawn) = (Some(behind), None);
-            self.paint_cover();
-        }
     }
 
     fn wheel_on_cover(&mut self, half: Half, delta: i32) {
@@ -249,52 +233,6 @@ impl App {
             }
         }
     }
-}
-
-/// The color of the taskbar on both sides of an icon. None while something else is there: a game or a film.
-fn beside(cover: &Cover, icon: Zone) -> Option<[Color; 2]> {
-    let (origin, unit) = (cover.bar.rect.left, cover.bar.scale);
-    let side = (2.0 * unit).round() as i32;
-    // Right outside of the icon: inside lies our own patch, and it would see its old color.
-    let (w, h) = (icon.end - icon.start + 2 * side, (16.0 * unit) as i32);
-    let (x, y) = (origin + icon.start - side, (cover.bar.rect.top + cover.bar.rect.bottom - h) / 2);
-    let ours = |x| unsafe { WindowFromPoint(POINT { x, y: y + h / 2 }) } == cover.window;
-    if !ours(x) || !ours(x + w - 1) {
-        return None;
-    }
-    let mut pixels = vec![[0u8; 4]; (w * h) as usize];
-    unsafe {
-        let screen = GetDC(None);
-        let memory = CreateCompatibleDC(Some(screen));
-        let picture = CreateCompatibleBitmap(screen, w, h);
-        let before = SelectObject(memory, picture.into());
-        let taken = BitBlt(memory, 0, 0, w, h, Some(screen), x, y, SRCCOPY).is_ok();
-        SelectObject(memory, before);
-        let header = BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            ..Default::default()
-        };
-        let mut info = BITMAPINFO { bmiHeader: header, ..Default::default() };
-        let to = Some(pixels.as_mut_ptr() as _);
-        let lines = GetDIBits(memory, picture, 0, h as u32, to, &mut info, DIB_RGB_COLORS);
-        let _ = DeleteObject(picture.into());
-        let _ = DeleteDC(memory);
-        ReleaseDC(None, screen);
-        if !taken || lines != h {
-            return None;
-        }
-    }
-    let average = |from: i32| {
-        let columns = pixels.chunks(w as usize).flat_map(|row| &row[from as usize..(from + side) as usize]);
-        let sum = columns.fold([0u32; 3], |sum, p| std::array::from_fn(|i| sum[i] + p[2 - i] as u32));
-        let [r, g, b] = sum.map(|v| (v as f32 / (side * h) as f32).round() as u32);
-        Color::hex(r << 16 | g << 8 | b, 1.0)
-    };
-    Some([average(0), average(w - side)])
 }
 
 /// Creates the window over the icons. It has no place yet, so nobody sees it.
@@ -323,7 +261,6 @@ pub(super) fn attach(bar: Taskbar) -> Option<Cover> {
         let hook = |event, call, process, thread| {
             SetWinEventHook(event, event, None, Some(call), process, thread, WINEVENT_OUTOFCONTEXT)
         };
-        // The windows of others, because the taskbar shines with what is behind it.
         [
             hook(
                 EVENT_OBJECT_LOCATIONCHANGE,
@@ -331,15 +268,13 @@ pub(super) fn attach(bar: Taskbar) -> Option<Cover> {
                 explorer,
                 thread,
             ),
-            hook(EVENT_SYSTEM_FOREGROUND, on_behind, 0, 0),
-            hook(EVENT_SYSTEM_MOVESIZEEND, on_behind, 0, 0),
-            // Another tab or another page.
-            hook(EVENT_OBJECT_NAMECHANGE, on_behind, 0, 0),
+            hook(EVENT_SYSTEM_FOREGROUND, on_front, 0, 0),
         ]
     };
     Some(Cover {
         bar,
         window: window.ok()?,
+        wipe: Wipe::new(&bar).ok(),
         icons: None,
         start: 0,
         hooks: hooks.into_iter().filter(|h| !h.is_invalid()).collect(),
@@ -352,7 +287,6 @@ pub(super) fn attach(bar: Taskbar) -> Option<Cover> {
         pressed: false,
         inside: false,
         places: Vec::new(),
-        behind: None,
         drawn: None,
     })
 }
@@ -368,14 +302,9 @@ unsafe extern "system" fn on_moved(_: HWINEVENTHOOK, _: u32, window: HWND, objec
     });
 }
 
-unsafe extern "system" fn on_behind(_: HWINEVENTHOOK, event: u32, window: HWND, object: i32, _: i32, _: u32, _: u32) {
-    // Names change all the time, only the title of the window in front matters.
-    if event == EVENT_OBJECT_NAMECHANGE && (object != OBJID_WINDOW.0 || window != unsafe { GetForegroundWindow() }) {
-        return;
-    }
+unsafe extern "system" fn on_front(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     with(|app| {
-        let front = WPARAM((event == EVENT_SYSTEM_FOREGROUND) as usize);
-        let _ = unsafe { PostMessageW(Some(app.hub), WM_BEHIND, front, LPARAM(0)) };
+        let _ = unsafe { PostMessageW(Some(app.hub), WM_FRONT, WPARAM(0), LPARAM(0)) };
     });
 }
 
@@ -400,10 +329,6 @@ unsafe extern "system" fn cover_proc(window: HWND, msg: u32, wparam: WPARAM, lpa
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_MOUSEMOVE => {
             return on_cover(&|app, _| {
-                // The last chance before the highlight: the person looks here now.
-                if app.cover.as_ref().is_some_and(|c| !c.inside) {
-                    app.look_behind();
-                }
                 let Some(cover) = &mut app.cover else { return };
                 cover.touch(true, cover.pressed);
                 if !std::mem::replace(&mut cover.inside, true) {
@@ -421,7 +346,6 @@ unsafe extern "system" fn cover_proc(window: HWND, msg: u32, wparam: WPARAM, lpa
                     cover.inside = false;
                     cover.touch(false, false);
                 }
-                app.look_behind_soon();
             });
         }
         WM_LBUTTONDOWN => return on_cover(&|app, _| _ = press(app, true)),

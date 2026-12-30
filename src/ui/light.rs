@@ -24,7 +24,7 @@ pub struct Veil {
     pub speaker: Speaker,
 }
 
-/// A picture in place of an icon of Windows.
+/// A picture in place of an icon of Windows, which `app/wipe.rs` takes away.
 #[derive(Clone, Copy)]
 pub struct Patch {
     pub sign: Sign,
@@ -32,8 +32,6 @@ pub struct Patch {
     pub seen: f32,
     /// The icon under it, in pixels.
     pub icon: Zone,
-    /// The taskbar on both sides of the icon.
-    pub behind: [Color; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -55,20 +53,6 @@ pub fn veil(c: &mut Canvas, t: &Theme, v: Veil) {
     let scale = c.scale;
     let (w, h) = (c.width as f32 / scale, c.height as f32 / scale);
     let patches = v.patches.iter().flatten().filter(|p| p.seen > 0.0);
-    for p in patches.clone() {
-        // The icon of Windows can't be taken away, so the color of the taskbar covers it.
-        // It lives its own life behind the blur, and soft edges hide a small difference.
-        let (left, right) = (p.icon.start + 1, p.icon.end - 1);
-        for (inset, share) in [(0.0, 0.35), (1.0, 0.5), (2.0, 1.0)] {
-            let edge = (inset * scale).round() as i32;
-            let (top, tall) = (h / 2.0 - 11.0 + edge as f32 / scale, 22.0 - 2.0 * edge as f32 / scale);
-            for x in left + edge..right - edge {
-                let part = (x - left) as f32 / (right - left).max(1) as f32;
-                let column = Rect::new(x as f32 / scale, top, 1.0 / scale, tall);
-                c.fill(column, 0.0, p.behind[0].mix(p.behind[1], part).fade(p.seen * share));
-            }
-        }
-    }
     if v.hover > 0.0 {
         c.fill(Rect::new(0.0, 4.0, w, h - 8.0), 4.0, t.hover.mix(t.pressed, v.press).fade(v.hover));
         // The highlight lies over the icon of Windows and makes a dark one pale next to the sun: draw it again.

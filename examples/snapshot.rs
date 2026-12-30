@@ -237,15 +237,15 @@ impl World {
 fn veil(gfx: &Gfx, theme: &Theme, blur: u32, (hover, sun, silence): (f32, f32, f32)) -> Canvas {
     let size = |v: f32| (v * SCALE) as i32;
     let mut c = Canvas::new(gfx, size(60.0), size(48.0), SCALE).unwrap();
-    let behind = [Color::hex(blur, 1.0); 2];
-    c.paint(behind[0], |c| {
-        for (glyph, x) in [("\u{E839}", 16.0), ("\u{E995}", 44.0)] {
-            c.text(glyph, Font::icon(16.0), x, 24.0, Align::Center, theme.text);
+    c.paint(Color::hex(blur, 1.0), |c| {
+        // On the real taskbar the compositor takes them away.
+        for (glyph, x, gone) in [("\u{E839}", 16.0, sun), ("\u{E995}", 44.0, silence)] {
+            c.text(glyph, Font::icon(16.0), x, 24.0, Align::Center, theme.text.fade(1.0 - gone));
         }
         let zone = |from, to| Zone { start: size(from), end: size(to) };
         let patches = [
-            Some(Patch { sign: Sign::Sun(0.0), seen: sun, icon: zone(4.0, 28.0), behind }),
-            Some(Patch { sign: Sign::Silence, seen: silence, icon: zone(32.0, 56.0), behind }),
+            Some(Patch { sign: Sign::Sun(0.0), seen: sun, icon: zone(4.0, 28.0) }),
+            Some(Patch { sign: Sign::Silence, seen: silence, icon: zone(32.0, 56.0) }),
         ];
         let speaker = Speaker::new(&std::array::from_fn(|i| {
             [Flag::Louder, Flag::Loudest].iter().any(|flag| flag.index() == i) as u8 as f32

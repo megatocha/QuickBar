@@ -25,7 +25,8 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 | File | What it does |
 | --- | --- |
 | `src/app.rs` | Windows, the message loop, input, when to draw |
-| `src/app/cover.rs` | The window over the network and sound icons: the sun, the wheel, the color of the taskbar behind it |
+| `src/app/cover.rs` | The window over the network and sound icons: the sun, the wheel |
+| `src/app/wipe.rs` | Takes the icons of Windows away under ours: effects of the compositor, live and in both themes |
 | `src/app/fade.rs` | Melts one frame into another when names, icons or marks change |
 | `src/app/strip.rs` | The strip with the languages of the keyboard: what the keys do, its own window |
 | `src/app/badge.rs` | The window over the letters of the language at the clock |
@@ -58,6 +59,7 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 - **An update must not be noticed.** The program restarts by itself only when nothing that lives in its memory is lost, see `try_restart`.
 - **The hook does nothing but look at the key.** While it thinks, the whole system waits.
 - **The strip with the languages never takes the focus.** The language changes in the window that has it, and Windows hands it on to the rest. A click inside the taskbar does take it, so the badge gives it back at once. A press goes to the next language of the list, like in Windows: the owner is used to it. The languages never change places. A quick press shows the small strip, and it grows only while the keys are held.
+- **The color of the taskbar is never measured.** It changes with every window that comes to the front, and a measured patch is always late. The compositor wipes the icons itself, see `wipe.rs`. If it can't, the icons of Windows stay and there is no sun.
 - **Nothing opens over a full screen.** A test that opens the window or presses keys first checks that no game or film is in front.
 - **Texts live only in `src/lang`.** A new line goes into every language file, and `every_language_fits` checks that they fit. The tone is formal and neutral.
 - **Keep logic apart from Windows.** What can be tested without a window goes to a source, `settings.rs` or `ui.rs`, with a test next to it.
@@ -69,4 +71,4 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 
 ## What nobody has checked yet
 
-The live window: Win+A, clicks on the icons, the lists of devices that open on the page with the sound, connecting headphones, night light, do not disturb, the sun on a taskbar with a battery, the buttons of the player: shuffle, repeat, speed, jumps, switching between players and bringing the window of a program to the front. Until now the reading of the system, the wheel over the icons, the languages of the keyboard, the pictures and the unit tests have been checked. The languages were not checked in old consoles, in programs from the Store and with input methods like the Chinese one. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen.
+The live window: Win+A, clicks on the icons, the lists of devices that open on the page with the sound, connecting headphones, night light, do not disturb, the sun on a taskbar with a battery, the buttons of the player: shuffle, repeat, speed, jumps, switching between players and bringing the window of a program to the front. Until now the reading of the system, the wheel over the icons, the languages of the keyboard, the pictures and the unit tests have been checked. `wipe.rs` was checked on a live light taskbar and on a dark sample window, but not yet inside the running program. The languages were not checked in old consoles, in programs from the Store and with input methods like the Chinese one. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen.
