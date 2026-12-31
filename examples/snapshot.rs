@@ -8,8 +8,8 @@ mod shared;
 use barkit::gfx::{Align, Canvas, Color, Font, Gfx, Image, Rect};
 use barkit::theme::Theme;
 use barkit::update::News;
-use quickbar::audio::{App, Device as Output, Form, Sound, Volume};
-use quickbar::bluetooth::{Bluetooth, Device, Kind as DeviceKind, Link};
+use quickbar::audio::{self, App, Device as Output, Form, Sound, Volume};
+use quickbar::bluetooth::{self, Bluetooth, Device, Kind as DeviceKind, Link};
 use quickbar::keys::Pair;
 use quickbar::lang::Lang;
 use quickbar::layouts::Layout;
@@ -33,6 +33,10 @@ const FOUR: [(&str, &str); 4] = [("ENG", "English"), ("DEU", "Deutsch"), ("УК�
 fn cover() -> Cover {
     let sizes = ui::cover_pixels(SCALE);
     Cover::new(hills(sizes.small), hills(sizes.large), sizes.back)
+}
+
+fn output(name: &str, form: Form) -> Output {
+    Output { id: name.into(), name: name.into(), form, look: audio::look(form, name) }
 }
 
 /// Something that looks like a cover: a sun over the hills.
@@ -111,14 +115,20 @@ struct World {
 
 impl World {
     fn new(gfx: &Gfx) -> Self {
-        let device = |name: &str, form| Output { id: name.into(), name: name.into(), form };
         let app = |name: &str, level, muted, color| App {
             path: name.into(),
             name: name.into(),
             volume: Volume { level, muted },
             icon: icon(gfx, color, ui::icon_pixels(SCALE)),
         };
-        let paired = |name: &str, kind, link, battery| Device { address: 0, name: name.into(), kind, link, battery };
+        let paired = |name: &str, class, link, battery| Device {
+            address: 0,
+            name: name.into(),
+            kind: DeviceKind::of(class),
+            look: bluetooth::look(class, name),
+            link,
+            battery,
+        };
         let mut flags = [0.0; Flag::COUNT];
         for on in [
             Flag::Bluetooth,
@@ -144,13 +154,13 @@ impl World {
             settings: Settings::default(),
             sound: Sound {
                 outputs: vec![
-                    device("Galaxy Buds2 Pro", Form::Headphones),
-                    device("Speakers", Form::Speakers),
-                    device("DELL U2723QE", Form::Screen),
+                    output("Galaxy Buds2 Pro", Form::Headphones),
+                    output("Speakers", Form::Speakers),
+                    output("DELL U2723QE", Form::Screen),
                 ],
                 inputs: vec![
-                    device("Podcast Microphone", Form::Microphone),
-                    device("Galaxy Buds2 Pro", Form::Microphone),
+                    output("Podcast Microphone", Form::Microphone),
+                    output("Galaxy Buds2 Pro", Form::Microphone),
                 ],
                 output: Some(0),
                 input: Some(0),
@@ -191,10 +201,10 @@ impl World {
             bluetooth: Bluetooth {
                 on: Some(true),
                 devices: vec![
-                    paired("Galaxy Buds2 Pro", DeviceKind::Headphones, Link::On, Some(82)),
-                    paired("Keyboard K3", DeviceKind::Keyboard, Link::On, None),
-                    paired("Xbox Controller", DeviceKind::Gamepad, Link::Off, None),
-                    paired("JBL Flip 6", DeviceKind::Headphones, Link::Busy, None),
+                    paired("Galaxy Buds2 Pro", 0x240404, Link::On, Some(82)),
+                    paired("Keyboard K3", 0x000540, Link::On, None),
+                    paired("Xbox Controller", 0x000508, Link::Off, None),
+                    paired("JBL Flip 6", 0x240414, Link::Busy, None),
                 ],
             },
             monitors: monitors(&[("DELL U2723QE", Some(72.0))]),
@@ -361,6 +371,13 @@ fn main() -> windows::core::Result<()> {
         track.others.clear();
     });
 
+    // Headphones that differ: wide and narrow, with stems and with a headband, and ones that nobody knows.
+    let models = with(&|w| {
+        let names = ["Galaxy Buds2 Pro #3", "Galaxy Buds4 Pro", "AirPods Pro", "AirPods Max", "WH-1000XM5", "Realtek"];
+        w.sound.outputs = names.map(|n| output(n, Form::Headphones)).into();
+        w.sound.outputs.push(output("Speakers", Form::Speakers));
+    });
+
     for (suffix, theme, blur) in [
         ("light", Theme::new(false, None), 0xE0E0E0),
         ("dark", Theme::new(true, None), 0x2C2C2C),
@@ -464,6 +481,8 @@ fn main() -> windows::core::Result<()> {
             let (s, pointer) = (State { sound: &sound, pickers, ..s }, Pointer { hover, focus: hover, ..none });
             all.push((name.into(), draw(ui::sound_height(&s), pointer, &|c, sheet| ui::sound_page(c, sheet, &s))));
         }
+        let known = State { sound: &models.sound, pickers: [Picker::OPEN, Picker::CLOSED], ..s };
+        all.push(("models".into(), draw(ui::sound_height(&known), none, &|c, sheet| ui::sound_page(c, sheet, &known))));
         all.push(("devices".into(), draw(ui::devices_height(&s), none, &|c, sheet| ui::devices_page(c, sheet, &s))));
         all.push((
             "settings".into(),

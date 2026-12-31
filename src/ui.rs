@@ -17,6 +17,8 @@ use crate::monitors::Monitor;
 use crate::network::{Network, Reach};
 use crate::settings::{Kind, STEPS, Settings};
 use barkit::gfx::{Align, Canvas, Color, Font, Gfx, Image, Rect};
+use barkit::headphones::looks::Look;
+use barkit::headphones::{self, Fill};
 use barkit::theme::Theme;
 use barkit::update::News;
 use std::borrow::Cow;
@@ -83,6 +85,8 @@ const GLYPH: Font = Font::icon(16.0);
 /// The room for the sign after the version.
 const SIGN: f32 = 18.0;
 const LARGE: Font = Font::icon(18.0);
+/// The height of drawn headphones, and how wide a pair may be.
+const WORN: (f32, f32) = (16.0, 22.0);
 
 mod glyph {
     use barkit::sound::Form;
@@ -109,7 +113,6 @@ mod glyph {
     pub const MUSIC: &str = "\u{EC4F}";
     pub const MUTED: &str = "\u{E74F}";
     pub const VOLUME: [&str; 3] = ["\u{E993}", "\u{E994}", "\u{E995}"];
-    pub const HEADPHONES: &str = Form::Headphones.icon();
     pub const MONITOR: &str = Form::Screen.icon();
     pub const MICROPHONE: &str = Form::Microphone.icon();
     pub const MICROPHONE_OFF: &str = "\u{F781}";
@@ -531,6 +534,19 @@ impl<'a> Page<'a> {
     fn new(c: &'a mut Canvas, sheet: Sheet<'a>) -> Self {
         let Sheet { theme: t, lang, pointer, glow, height, scroll } = sheet;
         Self { c, t, lang, pointer, glow, height, scroll, hits: Vec::new() }
+    }
+
+    /// The icon of a device, or the headphones themselves if it is known what they look like.
+    fn device(&mut self, icon: &str, look: Option<&'static Look>, (x, y): (f32, f32), color: Color) {
+        let Some(look) = look else {
+            self.c.text(icon, GLYPH, x, y, Align::Center, color);
+            return;
+        };
+        let wide = headphones::whole_width(look);
+        let k = (WORN.0 / headphones::HEIGHT).min(WORN.1 / wide);
+        let at = (self.c.snap(x - wide * k / 2.0), self.c.snap(y - headphones::HEIGHT * k / 2.0));
+        let fill = Fill { level: 1.0, color, empty: color.fade(0.45) };
+        headphones::whole(self.c, look, at, k, [fill; 2]);
     }
 
     /// How much an area is under the mouse and how much it is pressed.
@@ -1100,8 +1116,8 @@ fn device_link(p: &mut Page, s: &State, y: f32) {
     let name = shortened(p.c.gfx(), name, SMALL, 210.0).into_owned();
     let wide = p.c.measure(&name, SMALL).ceil();
     p.button(Rect::new(MARGIN - 10.0, y - 16.0, wide + 68.0, 32.0), 16.0, Action::OpenSound);
-    let icon = device.map_or(Form::default(), |d| d.form).icon();
-    p.c.text(icon, GLYPH, MARGIN + 7.0, y, Align::Center, t.text);
+    let (icon, look) = device.map_or((Form::default().icon(), None), |d| (d.form.icon(), d.look));
+    p.device(icon, look, (MARGIN + 7.0, y), t.text);
     p.c.text(&name, SMALL, MARGIN + 24.0, y, Align::Left, t.text);
     p.c.text(glyph::NEXT, Font::icon(10.0), MARGIN + 24.0 + wide + 13.0, y, Align::Center, t.muted);
 }
@@ -1744,7 +1760,7 @@ fn row(p: &mut Page, s: &State, side: Side, i: usize, r: Rect) {
     let (middle, end) = (r.y + ROW / 2.0, r.x + r.w - 24.0);
     // A closed list has nothing to tell the chosen device from.
     let color = t.text.mix(t.accent, on * seen);
-    p.c.text(device.form.icon(), GLYPH, r.x + 24.0, middle, Align::Center, color);
+    p.device(device.form.icon(), device.look, (r.x + 24.0, middle), color);
     p.line(&device.name, SMALL, (r.x + 46.0, middle), r.w - 46.0 - 44.0, t.text);
     if list.len() > 1 {
         p.c.text(glyph::CHECK, GLYPH, end, middle, Align::Center, t.accent.fade(on * seen));
@@ -1824,7 +1840,8 @@ pub fn devices_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
             let circle = Rect::new(r.x + 11.0, middle - 18.0, 36.0, 36.0);
             p.c.fill(circle, 18.0, if on { t.accent } else { off(t) });
             let icon = match device.kind {
-                DeviceKind::Headphones => glyph::HEADPHONES,
+                // Everything that plays, and headphones have a picture of their own.
+                DeviceKind::Headphones => Form::Speakers.icon(),
                 DeviceKind::Computer => glyph::COMPUTER,
                 DeviceKind::Phone => glyph::PHONE,
                 DeviceKind::Keyboard => glyph::KEYBOARD,
@@ -1832,7 +1849,7 @@ pub fn devices_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
                 DeviceKind::Gamepad => glyph::GAMEPAD,
                 DeviceKind::Other => glyph::BLUETOOTH,
             };
-            p.c.text(icon, GLYPH, r.x + 29.0, middle, Align::Center, if on { t.on_accent } else { t.text });
+            p.device(icon, device.look, (r.x + 29.0, middle), if on { t.on_accent } else { t.text });
             p.line(&device.name, BODY, (r.x + 58.0, middle - 9.0), r.w - 72.0, t.text);
             let state = match (device.link, device.battery) {
                 (Link::Busy, _) => lang.connecting.to_owned(),
@@ -2152,7 +2169,7 @@ mod tests {
 
     #[test]
     fn a_list_shows_itself_where_it_is_scrolled_to() {
-        let device = || audio::Device { id: String::new(), name: String::new(), form: Form::Speakers };
+        let device = || audio::Device { id: String::new(), name: String::new(), form: Form::Speakers, look: None };
         let sound = |outputs, inputs| Sound {
             outputs: (0..outputs).map(|_| device()).collect(),
             inputs: (0..inputs).map(|_| device()).collect(),

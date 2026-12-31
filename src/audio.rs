@@ -13,6 +13,8 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::Threading::*;
 use windows::core::{GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, Result, implement, interface};
 
+use barkit::headphones::looks::Look;
+use barkit::headphones::models;
 pub use barkit::sound::Form;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -20,6 +22,19 @@ pub struct Device {
     pub id: String,
     pub name: String,
     pub form: Form,
+    /// The picture of the model, if these are headphones.
+    pub look: Option<&'static Look>,
+}
+
+/// The class that Bluetooth headphones have. Windows has already told what these are, so an unknown name is fine too.
+const HEADPHONES: u32 = 0x240418;
+
+/// What to draw for a sound device.
+pub fn look(form: Form, name: &str) -> Option<&'static Look> {
+    if form != Form::Headphones {
+        return None;
+    }
+    models::recognize(name, HEADPHONES, None).map(|m| m.look)
 }
 
 /// A volume from 0 to 100.
@@ -316,7 +331,8 @@ impl Desk {
                 };
                 let whole = property(&device, &PKEY_Device_FriendlyName).unwrap_or_default();
                 let part = property(&device, &PKEY_Device_DeviceDesc).unwrap_or_default();
-                devices.push(Device { id, name: short_name(&whole, &part), form });
+                let name = short_name(&whole, &part);
+                devices.push(Device { id, look: look(form, &name), name, form });
             }
             let default = self.default(flow).and_then(|d| d.GetId()).map(text).unwrap_or_default();
             let chosen = devices.iter().position(|d| d.id == default);
@@ -534,6 +550,17 @@ mod tests {
         assert_eq!(squeeze(all), [Level(2.0), ToggleMute, Level(3.0), app("a", 2.0), app("b", 1.0)]);
         // Every notch counts.
         assert_eq!(squeeze(vec![Nudge(5.0), Nudge(5.0)]).len(), 2);
+    }
+
+    #[test]
+    fn only_headphones_have_a_picture() {
+        let name = |form, name| look(form, name).map(|l| l.name);
+        assert_eq!(name(Form::Headphones, "Galaxy Buds2 Pro #3"), Some("buds2-pro"));
+        assert_eq!(name(Form::Headphones, "Realtek HD Audio"), Some("over-ear"));
+        assert_eq!(
+            (name(Form::Speakers, "Galaxy Buds2 Pro"), name(Form::Microphone, "Galaxy Buds2 Pro")),
+            (None, None)
+        );
     }
 
     #[test]

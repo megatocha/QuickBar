@@ -45,7 +45,7 @@ It opens from Win+A and from the network and sound icons at the clock. The taskb
 - **Player.** Lies on the blurred cover: track, artist, album, a line to seek, shuffle and repeat. Films and long recordings get jumps by 10 and 30 seconds instead. A click opens a page with a large cover, the speed, the volume of the program and the other players, which can be started and stopped from there. Only buttons that the program supports are shown.
 - **Internet and Bluetooth.** The circle switches, the rest of the tile opens a list. Bluetooth shows the charge of the headphones, and a click in the list connects and disconnects them.
 - **Round buttons.** Nine to choose from: do not disturb, night light, microphone, screenshot, dark theme, keep awake, project, screen off, the schedule of the brightness. They are dragged to reorder, their names can be hidden.
-- **Sound.** The name of the device at the bottom opens a page with the output, the input and the volume of every program. A click on a device opens the list to choose another one.
+- **Sound.** The name of the device at the bottom opens a page with the output, the input and the volume of every program. A click on a device opens the list to choose another one. Popular headphones are drawn the way they look, from Galaxy Buds to WH-1000XM5.
 - **Brightness.** Every monitor has a slider. Several monitors can move together and keep the difference between them.
 - **Schedule.** A curve for the whole day, its points are dragged with the mouse. Brightness set by hand stays until the next point. After sleep every monitor gets its brightness back.
 - English, Russian and Ukrainian, light, dark and high-contrast themes, the keyboard.

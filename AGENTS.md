@@ -1,7 +1,7 @@
 # QuickBar for coding agents
 
 Quick settings in place of the ones of Windows 11, and the brightness of every monitor. Rust 2024 and the Windows API, one exe, no installer.
-What it shares with BudsBar lives in [barkit](https://github.com/megatocha/barkit): the canvas, the themes, the taskbar, the animations, updates, Bluetooth devices, the icons of sound devices, the only instance, the settings file. What both programs need goes there and not into both.
+What it shares with BudsBar lives in [barkit](https://github.com/megatocha/barkit): the canvas, the themes, the taskbar, the animations, updates, Bluetooth devices, the icons of sound devices, the pictures of headphones, the only instance, the settings file. What both programs need goes there and not into both.
 It is taken from GitHub: after a change there push it and run `cargo update barkit barkit-res`.
 The brightness was a program of its own, TwinkleBar. Its history up to the merge is in that repository, and so is the widget it had.
 

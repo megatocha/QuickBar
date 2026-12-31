@@ -4,6 +4,8 @@
 //! request to the audio driver, the same one the Windows settings use. Mice, keyboards and gamepads connect by themselves.
 
 use barkit::bluetooth::{battery, records};
+use barkit::headphones::looks::Look;
+use barkit::headphones::models;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 use windows::Devices::Radios::{Radio, RadioKind, RadioState};
@@ -31,7 +33,7 @@ pub enum Kind {
 
 impl Kind {
     /// The class of a device: the major one is in the bits 8 to 12, the minor one in the bits 2 to 7.
-    fn of(class: u32) -> Self {
+    pub fn of(class: u32) -> Self {
         let minor = class >> 2 & 0x3F;
         match class >> 8 & 0x1F {
             1 => Self::Computer,
@@ -59,6 +61,8 @@ pub struct Device {
     pub address: u64,
     pub name: String,
     pub kind: Kind,
+    /// The picture of the model, if these are headphones.
+    pub look: Option<&'static Look>,
     pub link: Link,
     pub battery: Option<u8>,
 }
@@ -178,12 +182,21 @@ fn radio() -> Option<Radio> {
     all.into_iter().find(|r| r.Kind() == Ok(RadioKind::Bluetooth))
 }
 
+/// Nothing for speakers: their names may be the same as the ones of headphones.
+pub fn look(class: u32, name: &str) -> Option<&'static Look> {
+    if Kind::of(class) != Kind::Headphones {
+        return None;
+    }
+    models::recognize(name, class, None).map(|m| m.look)
+}
+
 /// Paired devices, connected ones first.
 fn devices() -> Vec<Device> {
     let known = barkit::bluetooth::devices(true).into_iter().map(|d| Device {
         address: d.address,
         name: d.name.trim().to_owned(),
         kind: Kind::of(d.class),
+        look: look(d.class, &d.name),
         link: if d.connected { Link::On } else { Link::Off },
         battery: d.connected.then(|| records(d.address).find_map(|record| battery(&record))).flatten(),
     });
@@ -261,6 +274,14 @@ mod tests {
         assert_eq!(name(&Bluetooth { on: Some(true), devices: devices.clone() }).unwrap(), "Buds");
         assert_eq!(name(&Bluetooth { on: Some(true), devices: devices[..2].to_vec() }).unwrap(), "Mouse");
         assert_eq!(name(&Bluetooth::default()), None);
+    }
+
+    #[test]
+    fn only_headphones_have_a_picture() {
+        let name = |class, name| look(class, name).map(|l| l.name);
+        assert_eq!(name(0x240404, "Galaxy Buds2 Pro"), Some("buds2-pro"));
+        assert_eq!(name(0x240418, "Something new"), Some("over-ear"));
+        assert_eq!((name(0x240414, "JBL Flip 6"), name(0x5A020C, "Galaxy S25")), (None, None));
     }
 
     /// Reads real devices and finds their drivers, asks for nothing.
