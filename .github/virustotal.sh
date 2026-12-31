@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Sends QuickBar.exe of a release to VirusTotal and prints who doesn't like it. Changes nothing on GitHub.
-# Needs VT_API_KEY and GH_TOKEN. TAG: which release, the latest one if it is empty.
+# Sends QuickBar.exe of the latest release to VirusTotal and prints who doesn't like it. Changes nothing on GitHub.
+# Needs VT_API_KEY and GH_TOKEN.
 set -euo pipefail
 api=https://www.virustotal.com/api/v3
 ask() { curl -fsS --retry 5 --retry-delay 20 -H "x-apikey: $VT_API_KEY" "$@"; }
 
-tag=${TAG:-$(gh release view --json tagName --jq .tagName)}
+tag=$(gh release view --json tagName --jq .tagName)
 work=$(mktemp -d)
 gh release download "$tag" --pattern QuickBar.exe --dir "$work"
 hash=$(sha256sum "$work/QuickBar.exe" | cut -d' ' -f1)
