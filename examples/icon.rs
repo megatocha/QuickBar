@@ -12,12 +12,12 @@ fn main() -> Result<()> {
     let gfx = Gfx::new("en")?;
     save(&badge(&gfx, 256)?, "assets", "logo");
     let mut images = Vec::new();
-    for size in [16, 20, 24, 32, 40] {
+    for size in [16, 20, 24] {
         images.push((size, bitmap(&badge(&gfx, size)?)));
     }
-    // As bitmaps these two would take 27 KB of the exe.
+    // As bitmaps these would take 38 KB of the exe.
     let folder = std::env::temp_dir();
-    for size in [48, 64] {
+    for size in [32, 40, 48, 64] {
         let name = format!("quickbar-{size}");
         save(&badge(&gfx, size)?, &folder.to_string_lossy(), &name);
         let file = folder.join(name + ".png");
