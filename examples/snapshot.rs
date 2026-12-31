@@ -199,7 +199,13 @@ impl World {
                 ..Track::default()
             }),
             position: 83.0,
-            network: Network { name: "Home".into(), reach: Reach::Internet, bars: Some(5), wifi: Some(true), hotspot: Some(false) },
+            network: Network {
+                name: "Home".into(),
+                reach: Reach::Internet,
+                bars: Some(5),
+                wifi: Some(true),
+                hotspot: Some(false),
+            },
             bluetooth: Bluetooth {
                 on: Some(true),
                 devices: vec![
