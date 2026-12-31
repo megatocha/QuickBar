@@ -12,7 +12,11 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::core::Result;
 
+/// Windows names the parts of the button by their place in it: with a battery the sound is no longer the last one.
 const LAST: &str = "SystemTray.OmniButtonRight";
+const MIDDLE: &str = "SystemTray.OmniButtonCenter";
+/// The network, but also the clock when a bell stands beside it.
+const FIRST: &str = "SystemTray.OmniButtonLeft";
 const OTHERS: &str = "SystemTray.AccentButton";
 /// The language, but also programs and the arrow that shows the hidden ones.
 const PLAIN: &str = "SystemTray.NormalButton";
@@ -79,6 +83,8 @@ impl Tray {
 struct Button {
     /// It is the last one, on a computer without a battery that is the sound.
     last: bool,
+    /// It stands between two others, and that is only the sound with a battery on its right.
+    middle: bool,
     /// It doesn't belong to the button with the network and the sound.
     plain: bool,
     /// Its picture is a letter of the font with icons.
@@ -90,8 +96,10 @@ fn buttons(automation: &IUIAutomation, taskbar: HWND, origin: i32) -> Result<Vec
     unsafe {
         let is = |property, name: &str| automation.CreatePropertyCondition(property, &VARIANT::from(name));
         let class = UIA_ClassNamePropertyId;
-        let either = automation.CreateOrCondition(&is(class, LAST)?, &is(class, OTHERS)?)?;
-        let either = automation.CreateOrCondition(&either, &is(class, PLAIN)?)?;
+        let mut any = is(class, LAST)?;
+        for name in [MIDDLE, FIRST, OTHERS, PLAIN] {
+            any = automation.CreateOrCondition(&any, &is(class, name)?)?;
+        }
         let cache = automation.CreateCacheRequest()?;
         for property in [class, UIA_BoundingRectanglePropertyId, UIA_NamePropertyId, UIA_IsOffscreenPropertyId] {
             cache.AddProperty(property)?;
@@ -99,7 +107,7 @@ fn buttons(automation: &IUIAutomation, taskbar: HWND, origin: i32) -> Result<Vec
         cache.SetTreeScope(TreeScope(TreeScope_Element.0 | TreeScope_Children.0))?;
         cache.SetTreeFilter(&automation.RawViewCondition()?)?;
         let root = automation.ElementFromHandle(taskbar)?;
-        let found = root.FindAllBuildCache(TreeScope_Descendants, &either, &cache)?;
+        let found = root.FindAllBuildCache(TreeScope_Descendants, &any, &cache)?;
         let mut all = Vec::new();
         for i in 0..found.Length()? {
             let element = found.GetElement(i)?;
@@ -115,7 +123,7 @@ fn buttons(automation: &IUIAutomation, taskbar: HWND, origin: i32) -> Result<Vec
             }
             let zone = Zone { start: r.left - origin, end: r.right - origin };
             let class = element.CachedClassName()?;
-            all.push(Button { last: class == LAST, plain: class == PLAIN, glyph, zone });
+            all.push(Button { last: class == LAST, middle: class == MIDDLE, plain: class == PLAIN, glyph, zone });
         }
         Ok(all)
     }
@@ -128,13 +136,15 @@ fn icons(buttons: &[Button], gap: i32, edge: i32) -> Option<Icons> {
     let language = seen().find(|b| b.plain && b.glyph.chars().next().is_some_and(char::is_alphabetic));
     let mut all: Vec<_> = seen().filter(|b| !b.plain).collect();
     all.sort_by_key(|b| b.zone.start);
-    let sound = all.iter().position(|b| VOLUME.contains(&&*b.glyph)).or(all.iter().position(|b| b.last))?;
+    let first = |is: fn(&Button) -> bool| all.iter().position(|b| is(b));
+    let sound = first(|b| VOLUME.contains(&&*b.glyph)).or(first(|b| b.middle)).or(first(|b| b.last))?;
     let close = |left: &Button, right: &Button| right.zone.start - left.zone.end <= gap;
     let (mut first, mut last) = (sound, sound);
     while first > 0 && close(all[first - 1], all[first]) {
         first -= 1;
     }
-    while last + 1 < all.len() && close(all[last], all[last + 1]) {
+    // The clock may stand right behind the last one.
+    while !all[last].last && last + 1 < all.len() && close(all[last], all[last + 1]) {
         last += 1;
     }
     Some(Icons {
@@ -152,7 +162,13 @@ mod tests {
     #[test]
     fn icons_next_to_the_sound_belong_to_it() {
         let z = |start, end| Zone { start, end };
-        let b = |last, glyph: &str, start, end| Button { last, plain: false, glyph: glyph.into(), zone: z(start, end) };
+        let b = |last, glyph: &str, start, end| Button {
+            last,
+            middle: false,
+            plain: false,
+            glyph: glyph.into(),
+            zone: z(start, end),
+        };
         // As it is on 24H2: something far away, the network, the sound.
         let far = || b(false, "\u{E971}", 1600, 1624);
         let all = [far(), b(false, "\u{E839}", 1761, 1785), b(true, "\u{E995}", 1789, 1813)];
@@ -170,6 +186,37 @@ mod tests {
         let [last, network, sound] = all;
         let all = [plain("\u{E971}", 64, 96), plain("РУС", 96, 140), plain("", 40, 64), last, network, sound];
         assert_eq!(icons(&all, 12, 4), Some(Icons { language: Some(z(96, 140)), ..found }));
+    }
+
+    #[test]
+    fn a_battery_and_the_clock_do_not_hide_the_sound() {
+        let b = |class: &str, glyph: &str, start, end| Button {
+            last: class == LAST,
+            middle: class == MIDDLE,
+            plain: class == PLAIN,
+            glyph: glyph.into(),
+            zone: Zone { start, end },
+        };
+        // A laptop: every icon has a class of its own, and the clock and the bell are named like the network and the
+        // battery.
+        for (network, sound) in [(FIRST, "\u{E994}"), (OTHERS, "\u{E994}"), (FIRST, "a new picture")] {
+            let all = [
+                b(PLAIN, "ENG", 1624, 1676),
+                b(network, "\u{E701}", 1676, 1704),
+                b(MIDDLE, sound, 1704, 1732),
+                b(LAST, "79%", 1732, 1798),
+                b(FIRST, "20:49", 1798, 1872),
+                b(LAST, "\u{EA8F}", 1872, 1900),
+            ];
+            let z = |start, end| Zone { start, end };
+            let found = Icons {
+                button: z(1672, 1802),
+                network: Some(z(1676, 1704)),
+                sound: z(1704, 1732),
+                language: Some(z(1624, 1676)),
+            };
+            assert_eq!(icons(&all, 12, 4), Some(found));
+        }
     }
 
     #[test]
