@@ -121,6 +121,7 @@ The exe has no code signing certificate, so Windows may show "Windows protected 
 
 - The SHA-256 is in the description of every release. Compare it with `Get-FileHash QuickBar.exe`
 - The code is all here, and `./build.ps1` builds the program from it.
+- Some antiviruses may call it a trojan by mistake: the exe is small, new and not signed. Microsoft names such guesses of its machine learning with `!ml` at the end, for example `Wacatac.B!ml`. From version 0.4.0 on every release goes through VirusTotal, and what it said is in the [log of the check](https://github.com/megatocha/QuickBar/actions/workflows/virustotal.yml). If Defender has removed the file, this is the likely reason.
 - To catch Win+A and the keys for the languages, the program gets every key press from Windows, looks only for these combinations and keeps nothing: [src/keys.rs](src/keys.rs). With all of them turned off in the settings it doesn't get them.
 - It doesn't ask for administrator rights. It goes to the network only for updates: it asks GitHub for the latest release and checks the SHA-256 of what it has downloaded. With "Update automatically" turned off there are no requests until you click the version in the settings.
 
