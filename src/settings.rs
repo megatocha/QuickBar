@@ -19,10 +19,14 @@ pub enum Kind {
     Screen,
     /// The schedule of the brightness.
     Schedule,
+    /// Windows saves energy.
+    Saver,
+    Airplane,
+    Hotspot,
 }
 
 impl Kind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::Quiet,
         Self::Night,
         Self::Microphone,
@@ -32,9 +36,24 @@ impl Kind {
         Self::Project,
         Self::Screen,
         Self::Schedule,
+        Self::Saver,
+        Self::Airplane,
+        Self::Hotspot,
     ];
-    const KEYS: [&str; 9] =
-        ["quiet", "night", "microphone", "capture", "dark", "awake", "project", "screen", "schedule"];
+    const KEYS: [&str; 12] = [
+        "quiet",
+        "night",
+        "microphone",
+        "capture",
+        "dark",
+        "awake",
+        "project",
+        "screen",
+        "schedule",
+        "saver",
+        "airplane",
+        "hotspot",
+    ];
 
     fn find(key: &str) -> Option<Self> {
         Self::KEYS.iter().position(|k| *k == key).map(|i| Self::ALL[i])

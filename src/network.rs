@@ -6,7 +6,11 @@ use windows::Devices::Radios::{Radio, RadioKind, RadioState};
 use windows::Networking::Connectivity::{
     NetworkConnectivityLevel, NetworkInformation, NetworkStatusChangedEventHandler,
 };
+use windows::Networking::NetworkOperators::{
+    NetworkOperatorTetheringManager, TetheringCapability, TetheringOperationStatus, TetheringOperationalState,
+};
 use windows::Win32::System::Com::*;
+use windows::core::w;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Reach {
@@ -25,12 +29,15 @@ pub struct Network {
     pub bars: Option<u8>,
     /// Whether Wi-Fi is turned on, if the computer has it.
     pub wifi: Option<bool>,
+    /// Whether this computer shares its internet, if it can.
+    pub hotspot: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     Look,
     Wifi(bool),
+    Hotspot(bool),
 }
 
 pub struct Networks {
@@ -52,9 +59,17 @@ impl Networks {
             }));
             while let Ok(first) = asked.recv() {
                 for command in std::iter::once(first).chain(asked.try_iter()) {
-                    if let (Command::Wifi(on), Some(radio)) = (command, radio()) {
-                        let state = if on { RadioState::On } else { RadioState::Off };
-                        let _ = radio.SetStateAsync(state).and_then(|done| done.join());
+                    match command {
+                        Command::Look => {}
+                        Command::Wifi(on) => {
+                            let state = if on { RadioState::On } else { RadioState::Off };
+                            let _ = radio().map(|r| r.SetStateAsync(state).and_then(|done| done.join()));
+                        }
+                        // The page of Windows tells what is missing: Wi-Fi is off, or there is nothing to share.
+                        Command::Hotspot(on) if !share(on) => {
+                            barkit::shell::open(w!("ms-settings:network-mobilehotspot"));
+                        }
+                        Command::Hotspot(_) => {}
                     }
                 }
                 if answer.send(look()).is_err() {
@@ -79,6 +94,22 @@ fn radio() -> Option<Radio> {
     Radio::GetRadiosAsync().ok()?.join().ok()?.into_iter().find(|r| r.Kind() == Ok(RadioKind::WiFi))
 }
 
+/// None without internet, without Wi-Fi or if it is forbidden.
+fn sharing() -> Option<NetworkOperatorTetheringManager> {
+    let profile = NetworkInformation::GetInternetConnectionProfile().ok()?;
+    let able = NetworkOperatorTetheringManager::GetTetheringCapabilityFromConnectionProfile(&profile).ok()?;
+    let manager = || NetworkOperatorTetheringManager::CreateFromConnectionProfile(&profile).ok();
+    (able == TetheringCapability::Enabled).then(manager).flatten()
+}
+
+/// Turns the hotspot on with the name and the password that Windows has for it. Takes a few seconds.
+fn share(on: bool) -> bool {
+    let Some(manager) = sharing() else { return false };
+    let done = if on { manager.StartTetheringAsync() } else { manager.StopTetheringAsync() };
+    let status = done.and_then(|done| done.join()).and_then(|result| result.Status());
+    matches!(status, Ok(TetheringOperationStatus::Success | TetheringOperationStatus::AlreadyOn))
+}
+
 fn look() -> Network {
     let wifi = radio().map(|r| r.State() == Ok(RadioState::On));
     let Ok(profile) = NetworkInformation::GetInternetConnectionProfile() else {
@@ -93,7 +124,8 @@ fn look() -> Network {
         .IsWlanConnectionProfile()
         .unwrap_or(false)
         .then(|| profile.GetSignalBars().and_then(|bars| bars.Value()).unwrap_or(0));
-    Network { name: profile.ProfileName().map(|n| n.to_string_lossy()).unwrap_or_default(), reach, bars, wifi }
+    let hotspot = sharing().map(|m| m.TetheringOperationalState() == Ok(TetheringOperationalState::On));
+    Network { name: profile.ProfileName().map(|n| n.to_string_lossy()).unwrap_or_default(), reach, bars, wifi, hotspot }
 }
 
 #[cfg(test)]

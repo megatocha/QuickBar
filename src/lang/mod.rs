@@ -98,6 +98,10 @@ texts! {
     project,
     /// Turns the monitors off.
     screen,
+    /// Windows saves energy.
+    saver,
+    airplane,
+    hotspot,
     sound,
     output,
     input,

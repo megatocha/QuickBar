@@ -11,25 +11,22 @@ pub struct Battery {
     pub saver: bool,
 }
 
-/// None if there is no battery.
-pub fn now() -> Option<Battery> {
+/// None if there is no battery. `saver` comes from outside: the flag for it here is only about the older one that worked
+/// without a cable, see `switches::saver_status`.
+pub fn now(saver: bool) -> Option<Battery> {
     let mut status = SYSTEM_POWER_STATUS::default();
     unsafe { GetSystemPowerStatus(&mut status) }.ok()?;
-    read(&status)
+    read(&status, saver)
 }
 
-fn read(status: &SYSTEM_POWER_STATUS) -> Option<Battery> {
+fn read(status: &SYSTEM_POWER_STATUS, saver: bool) -> Option<Battery> {
     const NONE: u8 = 128;
     const UNKNOWN: u8 = 255;
     // "Unknown" has the bit of "none" too, and without a percentage there is nothing to show anyway.
     if status.BatteryFlag & NONE != 0 || status.BatteryLifePercent == UNKNOWN {
         return None;
     }
-    Some(Battery {
-        percent: status.BatteryLifePercent.min(100),
-        plugged: status.ACLineStatus == 1,
-        saver: status.SystemStatusFlag == 1,
-    })
+    Some(Battery { percent: status.BatteryLifePercent.min(100), plugged: status.ACLineStatus == 1, saver })
 }
 
 #[cfg(test)]
@@ -38,24 +35,23 @@ mod tests {
 
     #[test]
     fn a_computer_without_a_battery_shows_none() {
-        let status = |flag, percent, line, saver| SYSTEM_POWER_STATUS {
+        let status = |flag, percent, line| SYSTEM_POWER_STATUS {
             BatteryFlag: flag,
             BatteryLifePercent: percent,
             ACLineStatus: line,
-            SystemStatusFlag: saver,
             ..Default::default()
         };
-        assert_eq!(read(&status(128, 255, 1, 0)), None);
-        assert_eq!(read(&status(255, 255, 255, 0)), None);
-        assert_eq!(read(&status(0, 255, 0, 0)), None);
+        assert_eq!(read(&status(128, 255, 1), false), None);
+        assert_eq!(read(&status(255, 255, 255), false), None);
+        assert_eq!(read(&status(0, 255, 0), true), None);
         // Charging and high.
-        assert_eq!(read(&status(9, 79, 1, 0)), Some(Battery { percent: 79, plugged: true, saver: false }));
-        assert_eq!(read(&status(2, 12, 0, 1)), Some(Battery { percent: 12, plugged: false, saver: true }));
+        assert_eq!(read(&status(9, 79, 1), false), Some(Battery { percent: 79, plugged: true, saver: false }));
+        assert_eq!(read(&status(2, 12, 0), true), Some(Battery { percent: 12, plugged: false, saver: true }));
     }
 
     #[test]
     #[ignore = "asks the real battery"]
     fn live() {
-        println!("{:?}", now());
+        println!("{:?}", now(false));
     }
 }

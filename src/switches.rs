@@ -1,14 +1,16 @@
 //! What the round buttons switch in Windows.
 //!
-//! Do not disturb and the night light have no public interface. Both are done the way other open programs do it,
-//! and both only ever change what Windows would change itself.
+//! Do not disturb, the night light, the energy saver and the airplane mode have no public interface. They are done the
+//! way other open programs do it, and they only ever change what Windows would change itself.
 
+use barkit::shell;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Power::*;
 use windows::Win32::System::Registry::*;
+use windows::Win32::System::SystemServices::GUID_POWER_SAVING_STATUS;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{GUID, HRESULT, HSTRING, IUnknown, PCWSTR, PWSTR, Result, interface, w};
 
@@ -17,6 +19,9 @@ pub struct States {
     pub quiet: bool,
     pub night: bool,
     pub dark: bool,
+    pub airplane: bool,
+    /// The radios have just been switched.
+    pub flown: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +30,8 @@ pub enum Command {
     Quiet(bool),
     Night(bool),
     Dark(bool),
+    Saver(bool),
+    Airplane(bool),
 }
 
 /// A thread of its own: do not disturb lives in another process, and a new theme is told to every window.
@@ -41,15 +48,29 @@ impl Switches {
         let _ = thread.spawn(move || {
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             while let Ok(first) = asked.recv() {
+                let mut flown = false;
                 for command in std::iter::once(first).chain(asked.try_iter()) {
+                    flown |= matches!(command, Command::Airplane(_));
                     match command {
                         Command::Look => {}
                         Command::Quiet(on) => set_quiet(on),
                         Command::Night(on) => set_night(on),
                         Command::Dark(on) => set_dark(on),
+                        // What didn't work here works there.
+                        Command::Saver(on) if !set_saver(on) => shell::open(w!("ms-settings:batterysaver")),
+                        Command::Airplane(on) if set_airplane(on).is_err() => {
+                            shell::open(w!("ms-settings:network-airplanemode"));
+                        }
+                        Command::Saver(_) | Command::Airplane(_) => {}
                     }
                 }
-                let now = States { quiet: quiet().unwrap_or(false), night: night().unwrap_or(false), dark: dark() };
+                let now = States {
+                    quiet: quiet().unwrap_or(false),
+                    night: night().unwrap_or(false),
+                    dark: dark(),
+                    airplane: airplane(),
+                    flown,
+                };
                 if answer.send(now).is_err() {
                     return;
                 }
@@ -163,7 +184,7 @@ fn varint(mut value: u64) -> Vec<u8> {
 const COLORS: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
 
 pub fn dark() -> bool {
-    barkit::shell::registry_number(HKEY_CURRENT_USER, COLORS, w!("AppsUseLightTheme")) == Some(0)
+    shell::registry_number(HKEY_CURRENT_USER, COLORS, w!("AppsUseLightTheme")) == Some(0)
 }
 
 pub fn set_dark(on: bool) {
@@ -176,6 +197,66 @@ pub fn set_dark(on: bool) {
     unsafe {
         let what = LPARAM(w!("ImmersiveColorSet").0 as isize);
         SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), what, SMTO_ABORTIFHUNG, 200, None);
+    }
+}
+
+// ---------------------------------------------------------------- the energy saver
+
+/// The first version of Windows where the saver also works with a cable and without a battery.
+const NEW_SAVER: u32 = 26_100;
+
+/// What a window has to register for to hear about the saver: 0 is off.
+pub fn saver_status() -> GUID {
+    const GUID_ENERGY_SAVER_STATUS: GUID = GUID::from_u128(0x550e8400_e29b_41d4_a716_446655440000);
+    if shell::Windows::current().build < NEW_SAVER { GUID_POWER_SAVING_STATUS } else { GUID_ENERGY_SAVER_STATUS }
+}
+
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn NtUpdateWnfStateData(
+        name: *const u64,
+        data: *const u32,
+        size: u32,
+        kind: *const GUID,
+        scope: *const std::ffi::c_void,
+        stamp: u32,
+        check: u32,
+    ) -> i32;
+}
+
+/// The button of Windows publishes the same: WNF_PO_ENERGY_SAVER_OVERRIDE_V2.
+pub fn set_saver(on: bool) -> bool {
+    const OVERRIDE: u64 = 0x41C6_013D_A3BC_3075;
+    if shell::Windows::current().build < NEW_SAVER {
+        return false;
+    }
+    let wanted = if on { 1 } else { 2 };
+    unsafe { NtUpdateWnfStateData(&OVERRIDE, &wanted, 4, std::ptr::null(), std::ptr::null(), 0, 0) >= 0 }
+}
+
+// ---------------------------------------------------------------- the airplane mode
+
+const RADIO_MANAGEMENT: GUID = GUID::from_u128(0x581333f6_28db_41be_bc7a_ff201f12f3f6);
+
+/// The master switch of all radios. Windows itself remembers which ones were on.
+#[interface("db3afbfb-08e6-46c6-aa70-bf9a34c30ab7")]
+unsafe trait IRadioManager: IUnknown {
+    fn is_supported(&self, supported: *mut u32) -> HRESULT;
+    fn radios(&self, list: *mut *mut std::ffi::c_void) -> HRESULT;
+    fn state(&self, on: *mut i32, hardware: *mut i32, reason: *mut u32) -> HRESULT;
+    /// 1 lets the radios work, 0 is the airplane mode.
+    fn set_state(&self, on: i32) -> HRESULT;
+}
+
+pub fn airplane() -> bool {
+    let key = w!(r"SYSTEM\CurrentControlSet\Control\RadioManagement\SystemRadioState");
+    shell::registry_number(HKEY_LOCAL_MACHINE, key, PCWSTR::null()).is_some_and(|v| v != 0)
+}
+
+pub fn set_airplane(on: bool) -> Result<()> {
+    unsafe {
+        let radios: IRadioManager = CoCreateInstance(&RADIO_MANAGEMENT, None, CLSCTX_LOCAL_SERVER)?;
+        radios.set_state(!on as i32).ok()
     }
 }
 
@@ -214,6 +295,8 @@ mod tests {
     #[ignore = "asks the real Windows, changes nothing"]
     fn live() {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        println!("quiet {:?}, night {:?}, dark {}", quiet(), night(), dark());
+        println!("quiet {:?}, night {:?}, dark {}, airplane {}", quiet(), night(), dark(), airplane());
+        // As it is: the call goes the whole way and changes nothing.
+        println!("radios {:?}", set_airplane(airplane()));
     }
 }

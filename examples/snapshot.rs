@@ -199,7 +199,7 @@ impl World {
                 ..Track::default()
             }),
             position: 83.0,
-            network: Network { name: "Home".into(), reach: Reach::Internet, bars: Some(5), wifi: Some(true) },
+            network: Network { name: "Home".into(), reach: Reach::Internet, bars: Some(5), wifi: Some(true), hotspot: Some(false) },
             bluetooth: Bluetooth {
                 on: Some(true),
                 devices: vec![
@@ -351,7 +351,7 @@ fn main() -> windows::core::Result<()> {
         w.flags[Flag::Accent.index()] = 0.0;
         w.flags[Flag::Playing.index()] = 0.0;
         w.sound.volume = Some(Volume { level: 100.0, muted: true });
-        w.network = Network { name: "Ethernet 2".into(), reach: Reach::Local, bars: None, wifi: None };
+        w.network = Network { name: "Ethernet 2".into(), reach: Reach::Local, bars: None, wifi: None, hotspot: None };
         let track = w.track.as_mut().unwrap();
         track.title = "A very long name of a track that nobody has enough room for".into();
         (track.cover, track.length, track.playing) = (None, None, false);

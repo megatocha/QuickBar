@@ -45,8 +45,8 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 | `src/battery.rs` | The charge of a laptop |
 | `src/bluetooth.rs` | The adapter, paired devices, connecting |
 | `src/media.rs` | What plays now and what the other players have, the cover and the blurred background |
-| `src/network.rs` | What the computer is connected to |
-| `src/switches.rs` | Do not disturb, night light, theme, sleep |
+| `src/network.rs` | What the computer is connected to, the hotspot |
+| `src/switches.rs` | Do not disturb, night light, theme, sleep, energy saver, airplane mode |
 | `src/lib.rs` | `PROGRAM`: where updates come from. Only builds of `build.ps1` update themselves |
 | `src/settings.rs` | `%APPDATA%\QuickBar\QuickBar.ini` |
 | `src/lang/` | Texts, one file per language |
@@ -72,4 +72,4 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 
 ## What nobody has checked yet
 
-The live window: the lists of devices that open on the page with the sound, connecting headphones, night light, do not disturb, the buttons of the player: shuffle, repeat, speed, jumps, switching between players and bringing the window of a program to the front. Until now the reading of the system, the wheel over the icons, the languages of the keyboard, the pictures and the unit tests have been checked. `wipe.rs` was checked in the running program on a light taskbar, and in the dark theme only on a sample window. The languages were not checked in old consoles, in programs from the Store and with input methods like the Chinese one. On a laptop with Wi-Fi Win+A, clicks on the icons, the sun and the charge work: with a battery the icons have other classes, see `tray.rs`. Whether the slider changes its built-in screen nobody has said. There was also no second monitor, no HDR and no taskbar at another edge of the screen.
+The live window: the lists of devices that open on the page with the sound, connecting headphones, night light, do not disturb, the airplane mode and the hotspot (the calls go through, but nobody has turned them on), the buttons of the player: shuffle, repeat, speed, jumps, switching between players and bringing the window of a program to the front. Until now the reading of the system, the wheel over the icons, the languages of the keyboard, the pictures and the unit tests have been checked. `wipe.rs` was checked in the running program on a light taskbar, and in the dark theme only on a sample window. The languages were not checked in old consoles, in programs from the Store and with input methods like the Chinese one. On a laptop with Wi-Fi Win+A, clicks on the icons, the sun and the charge work: with a battery the icons have other classes, see `tray.rs`. Whether the slider changes its built-in screen nobody has said. There was also no second monitor, no HDR and no taskbar at another edge of the screen.

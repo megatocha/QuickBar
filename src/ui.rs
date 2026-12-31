@@ -128,6 +128,9 @@ mod glyph {
     pub const DARK: &str = "\u{E708}";
     pub const AWAKE: &str = "\u{EC32}";
     pub const PROJECT: &str = "\u{EBC6}";
+    pub const SAVER: &str = "\u{EC0A}";
+    pub const AIRPLANE: &str = "\u{E709}";
+    pub const HOTSPOT: &str = "\u{E88A}";
     pub const COMPUTER: &str = "\u{E977}";
     pub const PHONE: &str = "\u{E8EA}";
     pub const KEYBOARD: &str = "\u{E765}";
@@ -1636,6 +1639,9 @@ fn face(kind: Kind, lang: Lang, on: bool) -> (&'static str, &'static str) {
         Kind::Project => (glyph::PROJECT, lang.project),
         Kind::Screen => (glyph::MONITOR, lang.screen),
         Kind::Schedule => (glyph::CLOCK, lang.schedule),
+        Kind::Saver => (glyph::SAVER, lang.saver),
+        Kind::Airplane => (glyph::AIRPLANE, lang.airplane),
+        Kind::Hotspot => (glyph::HOTSPOT, lang.hotspot),
     }
 }
 

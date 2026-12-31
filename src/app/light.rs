@@ -7,9 +7,7 @@ use crate::screens::{Event, Screens};
 use crate::ui::Charge;
 use std::time::Duration;
 use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification};
-use windows::Win32::System::SystemServices::{
-    GUID_BATTERY_PERCENTAGE_REMAINING, GUID_CONSOLE_DISPLAY_STATE, GUID_POWER_SAVING_STATUS,
-};
+use windows::Win32::System::SystemServices::{GUID_BATTERY_PERCENTAGE_REMAINING, GUID_CONSOLE_DISPLAY_STATE};
 
 /// Windows tells about a new monitor before it is ready to talk.
 const LOOK_MS: u32 = 700;
@@ -45,7 +43,7 @@ impl Lights {
         unsafe {
             let hub = HANDLE(hub.0);
             // The rest about the battery comes without asking, but not every percent and not the energy saver.
-            for what in [GUID_CONSOLE_DISPLAY_STATE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_POWER_SAVING_STATUS] {
+            for what in [GUID_CONSOLE_DISPLAY_STATE, GUID_BATTERY_PERCENTAGE_REMAINING, switches::saver_status()] {
                 let _ = RegisterPowerSettingNotification(hub, &what, DEVICE_NOTIFY_WINDOW_HANDLE);
             }
         }
@@ -205,6 +203,11 @@ impl App {
                         self.woke_up();
                     }
                 } else {
+                    if setting.PowerSetting == switches::saver_status() {
+                        self.saver = setting.Data[0] != 0;
+                        self.sync_flags(TOGGLE_MS);
+                        self.stale |= self.canvas.is_some();
+                    }
                     self.charged();
                 }
             }
@@ -215,7 +218,7 @@ impl App {
 
     /// Something about the battery is new. A closed window asks when it opens.
     fn charged(&mut self) {
-        let now = battery::now();
+        let now = battery::now(self.saver);
         if self.canvas.is_some() && self.battery != now {
             self.battery = now;
             self.stale = true;

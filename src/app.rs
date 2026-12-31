@@ -234,6 +234,8 @@ struct App {
     network: Network,
     bluetooth: Bluetooth,
     battery: Option<Battery>,
+    /// Windows saves energy, it tells that by itself.
+    saver: bool,
     states: States,
     awake: bool,
     autostart: bool,
@@ -401,7 +403,8 @@ pub fn run(store: Store, updates: Option<Fetch>) -> Result<Exit> {
             song: (None, true, Tween::at(1.0)),
             network: Network::default(),
             bluetooth: Bluetooth::default(),
-            battery: battery::now(),
+            battery: None,
+            saver: false,
             states: States::default(),
             awake: false,
             autostart: STARTUP.enabled(),
@@ -623,6 +626,11 @@ impl App {
         }
         if let Some(states) = self.from.switches.news() {
             self.states = states;
+            // The radios have gone off or come back, and not all of them tell.
+            if states.flown {
+                self.from.radios.send(bluetooth::Command::Look);
+                self.from.networks.send(network::Command::Look);
+            }
         }
         if let Some(icons) = self.tray.news() {
             self.found(icons);
@@ -659,6 +667,9 @@ impl App {
             Flag::Button(Kind::Microphone) => self.sound.microphone.is_some_and(|v| v.muted),
             Flag::Button(Kind::Capture | Kind::Project | Kind::Screen) => false,
             Flag::Button(Kind::Schedule) => s.scheduled,
+            Flag::Button(Kind::Saver) => self.saver,
+            Flag::Button(Kind::Airplane) => self.states.airplane,
+            Flag::Button(Kind::Hotspot) => self.network.hotspot == Some(true),
             Flag::Light => s.light,
             Flag::Together => s.together,
             Flag::Sun => s.sun,
@@ -808,7 +819,7 @@ impl App {
         (self.desk, self.told, self.fade) = (None, None, None);
         self.folds = [Fold::closed(); 2];
         self.autostart = STARTUP.enabled();
-        self.battery = battery::now();
+        self.battery = battery::now(self.saver);
         self.sync_flags(0.0);
         self.make_canvas();
         self.height = Tween::at(self.page_height());
@@ -1439,6 +1450,20 @@ impl App {
             Kind::Awake => {
                 self.awake = !self.awake;
                 switches::set_awake(self.awake);
+            }
+            Kind::Saver => {
+                self.saver = !self.saver;
+                switches.send(switches::Command::Saver(self.saver));
+                self.battery = battery::now(self.saver);
+            }
+            Kind::Airplane => {
+                self.states.airplane = !self.states.airplane;
+                switches.send(switches::Command::Airplane(self.states.airplane));
+            }
+            Kind::Hotspot => {
+                let on = self.network.hotspot != Some(true);
+                self.from.networks.send(network::Command::Hotspot(on));
+                self.network.hotspot = self.network.hotspot.map(|_| on);
             }
             Kind::Microphone => self.act(Action::MuteMicrophone),
             Kind::Schedule => {
