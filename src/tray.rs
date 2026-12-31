@@ -12,10 +12,11 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::core::Result;
 
-/// Windows names the parts of the button by their place in it: with a battery the sound is no longer the last one.
+/// Without a battery the sound is the last one. With it nothing in the button is: the sound is in the middle, and the
+/// battery is named like the network. Then LAST can only be the bell behind the clock.
 const LAST: &str = "SystemTray.OmniButtonRight";
 const MIDDLE: &str = "SystemTray.OmniButtonCenter";
-/// The network, but also the clock when a bell stands beside it.
+/// The clock when a bell stands beside it. Some versions name the network like this.
 const FIRST: &str = "SystemTray.OmniButtonLeft";
 const OTHERS: &str = "SystemTray.AccentButton";
 /// The language, but also programs and the arrow that shows the hidden ones.
@@ -85,6 +86,8 @@ struct Button {
     last: bool,
     /// It stands between two others, and that is only the sound with a battery on its right.
     middle: bool,
+    /// On the right of the sound it is the clock.
+    first: bool,
     /// It doesn't belong to the button with the network and the sound.
     plain: bool,
     /// Its picture is a letter of the font with icons.
@@ -123,7 +126,14 @@ fn buttons(automation: &IUIAutomation, taskbar: HWND, origin: i32) -> Result<Vec
             }
             let zone = Zone { start: r.left - origin, end: r.right - origin };
             let class = element.CachedClassName()?;
-            all.push(Button { last: class == LAST, middle: class == MIDDLE, plain: class == PLAIN, glyph, zone });
+            all.push(Button {
+                last: class == LAST,
+                middle: class == MIDDLE,
+                first: class == FIRST,
+                plain: class == PLAIN,
+                glyph,
+                zone,
+            });
         }
         Ok(all)
     }
@@ -143,8 +153,8 @@ fn icons(buttons: &[Button], gap: i32, edge: i32) -> Option<Icons> {
     while first > 0 && close(all[first - 1], all[first]) {
         first -= 1;
     }
-    // The clock may stand right behind the last one.
-    while !all[last].last && last + 1 < all.len() && close(all[last], all[last + 1]) {
+    // The clock is as close to them as they are to each other.
+    while last + 1 < all.len() && !all[last + 1].first && close(all[last], all[last + 1]) {
         last += 1;
     }
     Some(Icons {
@@ -165,6 +175,7 @@ mod tests {
         let b = |last, glyph: &str, start, end| Button {
             last,
             middle: false,
+            first: false,
             plain: false,
             glyph: glyph.into(),
             zone: z(start, end),
@@ -189,33 +200,39 @@ mod tests {
     }
 
     #[test]
-    fn a_battery_and_the_clock_do_not_hide_the_sound() {
+    fn a_laptop_has_names_of_its_own() {
         let b = |class: &str, glyph: &str, start, end| Button {
             last: class == LAST,
             middle: class == MIDDLE,
+            first: class == FIRST,
             plain: class == PLAIN,
             glyph: glyph.into(),
             zone: Zone { start, end },
         };
-        // A laptop: every icon has a class of its own, and the clock and the bell are named like the network and the
-        // battery.
-        for (network, sound) in [(FIRST, "\u{E994}"), (OTHERS, "\u{E994}"), (FIRST, "a new picture")] {
-            let all = [
-                b(PLAIN, "ENG", 1624, 1676),
-                b(network, "\u{E701}", 1676, 1704),
-                b(MIDDLE, sound, 1704, 1732),
-                b(LAST, "79%", 1732, 1798),
-                b(FIRST, "20:49", 1798, 1872),
-                b(LAST, "\u{EA8F}", 1872, 1900),
-            ];
-            let z = |start, end| Zone { start, end };
-            let found = Icons {
-                button: z(1672, 1802),
-                network: Some(z(1676, 1704)),
-                sound: z(1704, 1732),
-                language: Some(z(1624, 1676)),
-            };
-            assert_eq!(icons(&all, 12, 4), Some(found));
+        let z = |start, end| Zone { start, end };
+        // The places and the classes are of a real laptop with the scale of 125%. The bell comes and goes.
+        for network in [OTHERS, FIRST] {
+            for sound in ["\u{E994}", "a new picture"] {
+                for battery in [OTHERS, LAST] {
+                    let all = [
+                        b(PLAIN, "ENG", 2281, 2336),
+                        b(network, "\u{E701}", 2341, 2371),
+                        b(MIDDLE, sound, 2376, 2406),
+                        b(battery, "79%", 2411, 2446),
+                        b(FIRST, "20:49", 2456, 2540),
+                        b(LAST, "\u{EA8F}", 2540, 2570),
+                    ];
+                    let found = Icons {
+                        button: z(2336, 2451),
+                        network: Some(z(2341, 2371)),
+                        sound: z(2376, 2406),
+                        language: Some(z(2281, 2336)),
+                    };
+                    assert_eq!(icons(&all, 15, 5), Some(found));
+                    // Without the bell the clock has a class that nobody asks for.
+                    assert_eq!(icons(&all[..4], 15, 5), Some(found));
+                }
+            }
         }
     }
 
