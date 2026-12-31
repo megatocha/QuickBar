@@ -101,7 +101,7 @@ Only the brightness is written to a monitor, nothing else in its settings is tou
 
 ## Not tested yet
 
-The program is young. The reading of the system, the wheel over the icons, changing the language, the pictures and the unit tests have been checked. The rest of the live window has not: Win+A, clicks on the icons, connecting headphones, night light and do not disturb. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen. If something is wrong, [tell about it](https://github.com/megatocha/QuickBar/issues/new).
+The program is young. The reading of the system, the wheel over the icons, changing the language, the pictures and the unit tests have been checked. Win+A, clicks on the icons and the charge work on a laptop with Wi-Fi. The rest of the live window has not been checked: connecting headphones, night light and do not disturb. There was also no second monitor, no HDR and no taskbar at another edge of the screen. If something is wrong, [tell about it](https://github.com/megatocha/QuickBar/issues/new).
 
 ## Install
 

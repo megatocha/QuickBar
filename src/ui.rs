@@ -139,21 +139,6 @@ mod glyph {
     pub const LATEST: &str = "\u{E73E}";
     pub const NO_ANSWER: &str = "\u{E7BA}";
     pub const RESTART: &str = "\u{E777}";
-    /// From empty to full in steps of 10%: as it is, plugged in, saving energy.
-    pub const BATTERY: [[&str; 11]; 3] = [
-        [
-            "\u{E850}", "\u{E851}", "\u{E852}", "\u{E853}", "\u{E854}", "\u{E855}", "\u{E856}", "\u{E857}", "\u{E858}",
-            "\u{E859}", "\u{E83F}",
-        ],
-        [
-            "\u{E85A}", "\u{E85B}", "\u{E85C}", "\u{E85D}", "\u{E85E}", "\u{E85F}", "\u{E860}", "\u{E861}", "\u{E862}",
-            "\u{E83E}", "\u{EA93}",
-        ],
-        [
-            "\u{E863}", "\u{E864}", "\u{E865}", "\u{E866}", "\u{E867}", "\u{E868}", "\u{E869}", "\u{E86A}", "\u{E86B}",
-            "\u{EA94}", "\u{EA95}",
-        ],
-    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1134,14 +1119,13 @@ fn microphone(p: &mut Page, s: &State, y: f32) {
 
 /// The charge beside the settings. Gives back where it begins.
 fn battery_link(p: &mut Page, battery: Battery, y: f32) -> f32 {
-    let look = if battery.plugged { 1 } else { 2 * battery.saver as usize };
-    let icon = glyph::BATTERY[look][(battery.percent as usize + 5) / 10];
     let text = p.lang.percentage(battery.percent as f32);
-    let wide = 16.0 + 6.0 + p.c.measure(&text, SMALL).ceil();
-    let left = RIGHT - 32.0 - wide;
+    let wide = icons::BATTERY.0 + 6.0 + p.c.measure(&text, SMALL).ceil();
+    let left = p.c.snap(RIGHT - 32.0 - wide);
     p.button(Rect::new(left - 8.0, y - 16.0, wide + 16.0, 32.0), 16.0, Action::PowerSettings);
-    p.c.text(icon, GLYPH, left + 8.0, y, Align::Center, p.t.text);
-    p.c.text(&text, SMALL, left + 22.0, y, Align::Left, p.t.text);
+    // The digits stand a little under the middle of the line, and the battery stands beside them.
+    icons::battery(p.c, (left, y + 0.5), battery, p.t.text);
+    p.c.text(&text, SMALL, left + icons::BATTERY.0 + 6.0, y, Align::Left, p.t.text);
     left - 8.0
 }
 
@@ -1602,6 +1586,11 @@ fn tiles(p: &mut Page, s: &State, y: f32) {
         Reach::None => lang.not_connected,
     };
     tile(p, (PAD, y), icon, s.on(Flag::Network), (lang.internet, state), (Action::Network, Action::Networks));
+    if net.bars.is_some() {
+        // A weak signal has only the inner arcs, and alone they look like a small icon that has slipped down.
+        let color = p.t.text.mix(p.t.on_accent, s.on(Flag::Network)).fade(0.35);
+        p.c.text(glyph::WIFI[3], LARGE, PAD + 30.0, y + TILE / 2.0, Align::Center, color);
+    }
 
     let blue = s.bluetooth;
     let device = blue.connected();

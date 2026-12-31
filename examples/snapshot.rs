@@ -366,6 +366,7 @@ fn main() -> windows::core::Result<()> {
         w.monitors = monitors(&[("DELL U2723QE", None)]);
         w.settings.tray = false;
         w.battery = None;
+        w.network.bars = Some(3);
         w.flags[Flag::Tray.index()] = 0.0;
         w.settings.buttons = vec![Kind::Dark, Kind::Capture, Kind::Awake];
         w.sound.volume = None;
