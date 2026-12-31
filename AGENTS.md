@@ -68,7 +68,7 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 - No device names with people's names, Bluetooth addresses or paths with a user name in tests and pictures.
 - Comments explain why, not what. English, short sentences. No `unwrap` on anything that comes from outside.
 - A commit starts with a verb: `Add`, `Fix`, `Draw`.
-- Versions are `major.minor.patch`: fixes change the last number, new features the middle one, the first one only with the owner's consent. Tags and releases only when the owner asks. For a release: the version in `Cargo.toml`, the pictures, `./build.ps1`, a commit, the tag `v0.1.0`, `gh release create` with `dist/QuickBar.exe` and its SHA-256. The file is always called `QuickBar.exe`, and it must answer `--version` with the exit code 0: installed programs look for that name and start the new exe this way before they take it.
+- Versions are `major.minor.patch`: fixes change the last number, new features the middle one, the first one only with the owner's consent. Tags and releases only when the owner asks. For a release: the version in `Cargo.toml`, the pictures, `./build.ps1`, a commit, the tag `v0.1.0`, `gh release create` with `dist/QuickBar.exe` and its SHA-256. The file is always called `QuickBar.exe`, and it must answer `--version` with the exit code 0: installed programs look for that name and start the new exe this way before they take it. Before the tag scan the exe with Defender (`MpCmdRun -Scan -ScanType 3 -File <exe> -DisableRemediation`) and let it run for two minutes. After the release read what VirusTotal said in Actions and complain to Microsoft if its engine is wrong, see `docs/publishing.ru.md`.
 
 ## What nobody has checked yet
 

@@ -1,0 +1,24 @@
+name: VirusTotal
+# Checks the exe of every release. A green run doesn't mean a clean file: read the line "N / 70" in it.
+# It needs the secret VT_API_KEY, see docs/publishing.ru.md.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Scan the release
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash .github/virustotal.sh
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
