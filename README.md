@@ -121,7 +121,9 @@ The exe has no code signing certificate, so Windows may show "Windows protected 
 
 - The SHA-256 is in the description of every release. Compare it with `Get-FileHash QuickBar.exe`
 - The code is all here, and `./build.ps1` builds the program from it.
-- Some antiviruses may call it a trojan by mistake: the exe is small, new and not signed. Microsoft names such guesses of its machine learning with `!ml` at the end, for example `Wacatac.B!ml`. From version 0.4.0 on every release goes through VirusTotal, and what it said is in the [log of the check](https://github.com/megatocha/QuickBar/actions/workflows/virustotal.yml). If Defender has removed the file, this is the likely reason.
+- Every release after 0.4.0 is built by GitHub from the code in this repository, not by my computer. The [log of each build](https://github.com/megatocha/QuickBar/actions/workflows/release.yml) is open.
+- GitHub signs where these files came from. Check it with [GitHub CLI](https://cli.github.com): `gh attestation verify QuickBar.exe --repo megatocha/QuickBar`
+- Some antiviruses may call it a trojan by mistake: the exe is small, new and not signed. Microsoft names such guesses of its machine learning with `!ml` at the end, for example `Wacatac.B!ml`. From version 0.4.0 on every release goes through VirusTotal, and what it said is in the log of [the release](https://github.com/megatocha/QuickBar/actions/workflows/release.yml), for 0.4.0 of [a separate check](https://github.com/megatocha/QuickBar/actions/workflows/virustotal.yml). If Defender has removed the file, this is the likely reason.
 - To catch Win+A and the keys for the languages, the program gets every key press from Windows, looks only for these combinations and keeps nothing: [src/keys.rs](src/keys.rs). With all of them turned off in the settings it doesn't get them.
 - It doesn't ask for administrator rights. It goes to the network only for updates: it asks GitHub for the latest release and checks the SHA-256 of what it has downloaded. With "Update automatically" turned off there are no requests until you click the version in the settings.
 
