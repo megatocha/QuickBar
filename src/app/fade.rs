@@ -73,6 +73,7 @@ impl App {
         let mut h = DefaultHasher::new();
         let n = &self.network;
         (&n.name, n.reach as u8, n.bars, n.wifi).hash(&mut h);
+        self.battery.hash(&mut h);
         self.bluetooth.on.hash(&mut h);
         for d in &self.bluetooth.devices {
             (&d.name, d.link as u8, d.battery).hash(&mut h);

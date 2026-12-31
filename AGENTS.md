@@ -42,6 +42,7 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 | `src/layouts.rs` | The languages of the keyboard, which one was before, changing them |
 | `src/tray.rs` | Finds the network and sound icons and the letters of the language on the taskbar |
 | `src/audio.rs`, `src/exe.rs` | Volumes, devices, programs with their names, icons and windows |
+| `src/battery.rs` | The charge of a laptop |
 | `src/bluetooth.rs` | The adapter, paired devices, connecting |
 | `src/media.rs` | What plays now and what the other players have, the cover and the blurred background |
 | `src/network.rs` | What the computer is connected to |
@@ -71,4 +72,4 @@ Visual Studio and the Windows SDK are not needed, `build.ps1` installs the toolc
 
 ## What nobody has checked yet
 
-The live window: Win+A, clicks on the icons, the lists of devices that open on the page with the sound, connecting headphones, night light, do not disturb, the sun on a taskbar with a battery, the buttons of the player: shuffle, repeat, speed, jumps, switching between players and bringing the window of a program to the front. Until now the reading of the system, the wheel over the icons, the languages of the keyboard, the pictures and the unit tests have been checked. `wipe.rs` was checked in the running program on a light taskbar, and in the dark theme only on a sample window. The languages were not checked in old consoles, in programs from the Store and with input methods like the Chinese one. There was also no Wi-Fi, no laptop, no second monitor, no HDR and no taskbar at another edge of the screen.
+The live window: Win+A, clicks on the icons, the lists of devices that open on the page with the sound, connecting headphones, night light, do not disturb, the sun on a taskbar with a battery, the buttons of the player: shuffle, repeat, speed, jumps, switching between players and bringing the window of a program to the front. Until now the reading of the system, the wheel over the icons, the languages of the keyboard, the pictures and the unit tests have been checked. `wipe.rs` was checked in the running program on a light taskbar, and in the dark theme only on a sample window. The languages were not checked in old consoles, in programs from the Store and with input methods like the Chinese one. On a laptop Win+A opened 0.3.3, but clicks on the icons went to Windows: with a battery they have other classes, see `tray.rs`. The fix follows dumps of other laptops and has not been tried on one yet, and neither has the charge. There was also no Wi-Fi, no second monitor, no HDR and no taskbar at another edge of the screen.

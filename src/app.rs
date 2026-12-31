@@ -10,6 +10,7 @@ mod wipe;
 
 use crate::PROGRAM;
 use crate::audio::{self, Audio, Sound, stepped};
+use crate::battery::{self, Battery};
 use crate::bluetooth::{self, Bluetooth, Link, Radios};
 use crate::exe;
 use crate::hand::{Hand, Place};
@@ -232,6 +233,7 @@ struct App {
     song: (Option<Track>, bool, Tween),
     network: Network,
     bluetooth: Bluetooth,
+    battery: Option<Battery>,
     states: States,
     awake: bool,
     autostart: bool,
@@ -399,6 +401,7 @@ pub fn run(store: Store, updates: Option<Fetch>) -> Result<Exit> {
             song: (None, true, Tween::at(1.0)),
             network: Network::default(),
             bluetooth: Bluetooth::default(),
+            battery: battery::now(),
             states: States::default(),
             awake: false,
             autostart: STARTUP.enabled(),
@@ -805,6 +808,7 @@ impl App {
         (self.desk, self.told, self.fade) = (None, None, None);
         self.folds = [Fold::closed(); 2];
         self.autostart = STARTUP.enabled();
+        self.battery = battery::now();
         self.sync_flags(0.0);
         self.make_canvas();
         self.height = Tween::at(self.page_height());
@@ -949,6 +953,7 @@ impl App {
             news: self.news.as_ref(),
             network: &self.network,
             bluetooth: &self.bluetooth,
+            battery: self.battery,
             level: self.level.value(),
             microphone: self.microphone.value(),
             apps: &[],
@@ -1308,6 +1313,7 @@ impl App {
             }
             Action::AddDevice => self.leave("ms-settings:bluetooth"),
             Action::SoundSettings => self.leave("ms-settings:sound"),
+            Action::PowerSettings => self.leave("ms-settings:powersleep"),
             Action::Button(kind) => self.press_button(kind),
             Action::OpenPlayer => self.turn_page(Page::Player),
             Action::OpenSound => self.turn_page(Page::Sound),

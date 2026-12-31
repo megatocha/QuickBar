@@ -9,6 +9,7 @@ use barkit::gfx::{Align, Canvas, Color, Font, Gfx, Image, Rect};
 use barkit::theme::Theme;
 use barkit::update::News;
 use quickbar::audio::{self, App, Device as Output, Form, Sound, Volume};
+use quickbar::battery::Battery;
 use quickbar::bluetooth::{self, Bluetooth, Device, Kind as DeviceKind, Link};
 use quickbar::keys::Pair;
 use quickbar::lang::Lang;
@@ -107,6 +108,7 @@ struct World {
     position: f64,
     network: Network,
     bluetooth: Bluetooth,
+    battery: Option<Battery>,
     monitors: Monitors,
     charge: Charge,
     room: f32,
@@ -207,6 +209,7 @@ impl World {
                     paired("JBL Flip 6", 0x240414, Link::Busy, None),
                 ],
             },
+            battery: Some(Battery { percent: 76, plugged: false, saver: false }),
             monitors: monitors(&[("DELL U2723QE", Some(72.0))]),
             charge: Charge::Hand,
             room: ui::MOST,
@@ -225,6 +228,7 @@ impl World {
             news: None,
             network: &self.network,
             bluetooth: &self.bluetooth,
+            battery: self.battery,
             level: self.sound.volume.map_or(0.0, |v| v.level),
             microphone: self.sound.microphone.map_or(0.0, |v| v.level),
             apps: &[],
@@ -332,6 +336,7 @@ fn main() -> windows::core::Result<()> {
         w.flags[Flag::Accent.index()] = 1.0;
         w.flags[Flag::Muted.index()] = 1.0;
         w.network = Network::default();
+        w.battery = Some(Battery { percent: 4, plugged: false, saver: true });
         w.bluetooth.on = Some(false);
         w.sound.volume = Some(Volume { level: 0.0, muted: false });
     });
@@ -340,6 +345,8 @@ fn main() -> windows::core::Result<()> {
         w.settings.buttons = Kind::ALL.to_vec();
         w.monitors = monitors(&[("DELL U2723QE", Some(72.0)), ("LG ULTRAGEAR", Some(40.0)), ("HP 24es", Some(5.0))]);
         w.charge = Charge::HandUntil(18 * 60);
+        w.battery = Some(Battery { percent: 100, plugged: true, saver: false });
+        w.sound.outputs[0].name = "Speakers with a very long name (High Definition Audio)".into();
         w.flags = [1.0; Flag::COUNT];
         w.flags[Flag::Accent.index()] = 0.0;
         w.flags[Flag::Playing.index()] = 0.0;
@@ -358,6 +365,7 @@ fn main() -> windows::core::Result<()> {
     let few = with(&|w| {
         w.monitors = monitors(&[("DELL U2723QE", None)]);
         w.settings.tray = false;
+        w.battery = None;
         w.flags[Flag::Tray.index()] = 0.0;
         w.settings.buttons = vec![Kind::Dark, Kind::Capture, Kind::Awake];
         w.sound.volume = None;

@@ -10,6 +10,7 @@ pub const PROGRAM: barkit::update::Program = barkit::update::Program {
 
 pub mod app;
 pub mod audio;
+pub mod battery;
 pub mod bluetooth;
 pub mod ddc;
 pub mod exe;

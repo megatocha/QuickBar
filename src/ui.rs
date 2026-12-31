@@ -8,6 +8,7 @@ pub use strip::*;
 
 use crate::PROGRAM;
 use crate::audio::{self, Form, Sound};
+use crate::battery::Battery;
 use crate::bluetooth::{Bluetooth, Kind as DeviceKind, Link};
 use crate::icons;
 use crate::keys::Pair;
@@ -138,6 +139,21 @@ mod glyph {
     pub const LATEST: &str = "\u{E73E}";
     pub const NO_ANSWER: &str = "\u{E7BA}";
     pub const RESTART: &str = "\u{E777}";
+    /// From empty to full in steps of 10%: as it is, plugged in, saving energy.
+    pub const BATTERY: [[&str; 11]; 3] = [
+        [
+            "\u{E850}", "\u{E851}", "\u{E852}", "\u{E853}", "\u{E854}", "\u{E855}", "\u{E856}", "\u{E857}", "\u{E858}",
+            "\u{E859}", "\u{E83F}",
+        ],
+        [
+            "\u{E85A}", "\u{E85B}", "\u{E85C}", "\u{E85D}", "\u{E85E}", "\u{E85F}", "\u{E860}", "\u{E861}", "\u{E862}",
+            "\u{E83E}", "\u{EA93}",
+        ],
+        [
+            "\u{E863}", "\u{E864}", "\u{E865}", "\u{E866}", "\u{E867}", "\u{E868}", "\u{E869}", "\u{E86A}", "\u{E86B}",
+            "\u{EA94}", "\u{EA95}",
+        ],
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -179,6 +195,8 @@ pub enum Action {
     AddDevice,
     Button(Kind),
     SoundSettings,
+    /// Where Windows keeps everything about the battery.
+    PowerSettings,
     // Pages.
     OpenPlayer,
     OpenSound,
@@ -446,6 +464,8 @@ pub struct State<'a> {
     pub news: Option<&'a News>,
     pub network: &'a Network,
     pub bluetooth: &'a Bluetooth,
+    /// None on a computer without one.
+    pub battery: Option<Battery>,
     /// Levels that the sliders show on their way to the real ones.
     pub level: f32,
     pub microphone: f32,
@@ -1005,7 +1025,11 @@ pub fn main_height(s: &State) -> f32 {
 pub fn main_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
     let mut p = Page::new(c, sheet);
     let footer = p.footer();
-    device_link(&mut p, s, footer);
+    let room = match s.battery {
+        Some(battery) => battery_link(&mut p, battery, footer),
+        None => RIGHT - 24.0,
+    };
+    device_link(&mut p, s, footer, room);
     p.icon_button(glyph::SETTINGS, (RIGHT - 7.0, footer), Action::OpenSettings, p.t.text);
     // From the bottom up: the slider stays under the mouse while the window grows.
     let mut y = p.height - FOOTER - PAD;
@@ -1108,12 +1132,26 @@ fn microphone(p: &mut Page, s: &State, y: f32) {
     );
 }
 
+/// The charge beside the settings. Gives back where it begins.
+fn battery_link(p: &mut Page, battery: Battery, y: f32) -> f32 {
+    let look = if battery.plugged { 1 } else { 2 * battery.saver as usize };
+    let icon = glyph::BATTERY[look][(battery.percent as usize + 5) / 10];
+    let text = p.lang.percentage(battery.percent as f32);
+    let wide = 16.0 + 6.0 + p.c.measure(&text, SMALL).ceil();
+    let left = RIGHT - 32.0 - wide;
+    p.button(Rect::new(left - 8.0, y - 16.0, wide + 16.0, 32.0), 16.0, Action::PowerSettings);
+    p.c.text(icon, GLYPH, left + 8.0, y, Align::Center, p.t.text);
+    p.c.text(&text, SMALL, left + 22.0, y, Align::Left, p.t.text);
+    left - 8.0
+}
+
 /// Where the sound goes. It opens the page with the devices and the programs.
-fn device_link(p: &mut Page, s: &State, y: f32) {
+fn device_link(p: &mut Page, s: &State, y: f32, end: f32) {
     let t = p.t;
     let device = s.sound.device();
     let name = device.map_or(p.lang.sound, |d| &d.name);
-    let name = shortened(p.c.gfx(), name, SMALL, 210.0).into_owned();
+    let room = (end - (MARGIN - 10.0) - 68.0).min(210.0);
+    let name = shortened(p.c.gfx(), name, SMALL, room).into_owned();
     let wide = p.c.measure(&name, SMALL).ceil();
     p.button(Rect::new(MARGIN - 10.0, y - 16.0, wide + 68.0, 32.0), 16.0, Action::OpenSound);
     let (icon, look) = device.map_or((Form::default().icon(), None), |d| (d.form.icon(), d.look));
