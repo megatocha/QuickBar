@@ -134,6 +134,8 @@ mod glyph {
     pub const COMPUTER: &str = "\u{E977}";
     pub const PHONE: &str = "\u{E8EA}";
     pub const KEYBOARD: &str = "\u{E765}";
+    pub const WINDOW: &str = "\u{E737}";
+    pub const SLIDERS: &str = "\u{E9E9}";
     pub const MOUSE: &str = "\u{E962}";
     pub const GAMEPAD: &str = "\u{E7FC}";
     pub const CLOCK: &str = "\u{E823}";
@@ -190,6 +192,9 @@ pub enum Action {
     OpenSound,
     OpenDevices,
     OpenSettings,
+    OpenWindow,
+    OpenSliders,
+    OpenSystem,
     OpenButtons,
     OpenLanguages,
     OpenLight,
@@ -1899,15 +1904,12 @@ pub fn devices_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
 
 // ---------------------------------------------------------------- settings
 
-/// The rows and the air under them.
-fn settings_content(updates: bool) -> f32 {
-    (12 + updates as usize) as f32 * STEP + 8.0
-}
-
-/// `updates` is whether this exe can update itself.
-pub fn settings_height(updates: bool) -> f32 {
-    HEADER + settings_content(updates) + FOOTER
-}
+const SECTION: f32 = 54.0;
+/// Where the names of the sections begin, after the icons.
+const SECTION_TEXT: f32 = MARGIN + 34.0;
+/// The sections and the air under them.
+const SECTIONS: f32 = 5.0 * SECTION + 8.0;
+pub const SETTINGS_HEIGHT: f32 = HEADER + SECTIONS + FOOTER;
 
 /// The version of the program and a mark that tells what is known about a new one.
 fn version(news: Option<&News>) -> (String, Option<&'static str>) {
@@ -1942,50 +1944,117 @@ pub fn settings_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
         p.c.text(mark, Font::icon(12.0), x + whole, y, Align::Right, ink);
     }
     p.icon_button(glyph::LANGUAGE, (RIGHT - 7.0, HEADER / 2.0), Action::OpenLanguages, t.text);
-    p.scrolled(p.height - FOOTER, settings_content(s.updates), |p, top| settings_rows(p, s, top));
+    p.scrolled(p.height - FOOTER, SECTIONS, section_rows);
     p.footer_link(lang.quit, Action::Quit);
     p.hits
 }
 
-fn settings_rows(p: &mut Page, s: &State, top: f32) {
-    let (t, lang) = (p.t, p.lang);
-    let row = |i: usize| top + (i as f32 + 0.5) * STEP;
-    let whole = |y: f32| Rect::new(PAD, y - STEP / 2.0, INNER, STEP);
-    let name = |p: &mut Page, i: usize, text: &str| p.c.text(text, BODY, MARGIN, row(i), Align::Left, t.text);
+/// The parts of the settings: each opens a page of its own.
+fn sections(lang: Lang) -> [(&'static str, &'static str, &'static str, Action); 5] {
+    [
+        (glyph::WINDOW, lang.window, lang.window_about, Action::OpenWindow),
+        (glyph::SLIDERS, lang.sliders, lang.sliders_about, Action::OpenSliders),
+        (glyph::SUN, lang.brightness, lang.brightness_about, Action::OpenLight),
+        (glyph::KEYBOARD, lang.typing, lang.typing_about, Action::OpenTyping),
+        (glyph::SYSTEM, lang.system, lang.system_about, Action::OpenSystem),
+    ]
+}
 
-    let pages = [
-        (0, lang.buttons, Action::OpenButtons),
-        (1, lang.brightness, Action::OpenLight),
-        (2, lang.typing, Action::OpenTyping),
-    ];
-    for (i, text, action) in pages {
-        p.button(whole(row(i)), 12.0, action);
-        name(p, i, text);
-        p.c.text(glyph::NEXT, Font::icon(12.0), RIGHT - 6.0, row(i), Align::Center, t.muted);
+fn section_rows(p: &mut Page, top: f32) {
+    let t = p.t;
+    for (i, (icon, name, about, action)) in sections(p.lang).into_iter().enumerate() {
+        let r = Rect::new(PAD, top + i as f32 * SECTION, INNER, SECTION);
+        let middle = r.y + SECTION / 2.0;
+        p.button(r, 12.0, action);
+        p.c.text(icon, LARGE, MARGIN + 9.0, middle, Align::Center, t.text);
+        p.c.text(name, BODY, SECTION_TEXT, middle - 9.0, Align::Left, t.text);
+        p.c.text(about, CAPTION, SECTION_TEXT, middle + 10.0, Align::Left, t.muted);
+        p.c.text(glyph::NEXT, Font::icon(12.0), RIGHT - 6.0, middle, Align::Center, t.muted);
     }
-    let toggles = [
-        (3, lang.captions, Flag::Captions, Action::Captions),
-        (4, lang.player, Flag::Player, Action::Player),
-        (5, lang.microphone_slider, Flag::Microphone, Action::Microphone),
-        (7, lang.fine, Flag::Fine, Action::Fine),
-        (9, lang.keys, Flag::Keys, Action::Keys),
-        (10, lang.tray, Flag::Tray, Action::Tray),
-        (11, lang.autostart, Flag::Autostart, Action::Autostart),
-        (12, lang.auto_update, Flag::Update, Action::AutoUpdate),
-    ];
-    for (i, text, flag, action) in toggles.into_iter().take(if s.updates { 8 } else { 7 }) {
-        name(p, i, text);
-        p.toggle(whole(row(i)), row(i), s.on(flag), action);
+}
+
+fn rows_height(count: usize) -> f32 {
+    HEADER + count as f32 * STEP + PAD
+}
+
+/// The middle of a row on a page with nothing but rows, and the whole of it.
+fn row_at(i: usize) -> (f32, Rect) {
+    let top = HEADER + i as f32 * STEP;
+    (top + STEP / 2.0, Rect::new(PAD, top, INNER, STEP))
+}
+
+fn toggles(p: &mut Page, s: &State, first: usize, rows: &[(&str, Flag, Action)]) {
+    for (i, (text, flag, action)) in rows.iter().enumerate() {
+        let (y, whole) = row_at(first + i);
+        p.c.text(text, BODY, MARGIN, y, Align::Left, p.t.text);
+        p.toggle(whole, y, s.on(*flag), *action);
     }
-    name(p, 6, lang.slider_color);
+}
+
+pub fn window_height() -> f32 {
+    rows_height(4)
+}
+
+/// What the window has.
+pub fn window_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
+    let (t, lang) = (sheet.theme, sheet.lang);
+    let mut p = Page::new(c, sheet);
+    p.header(lang.window);
+    let (y, whole) = row_at(0);
+    p.button(whole, 12.0, Action::OpenButtons);
+    p.c.text(lang.buttons, BODY, MARGIN, y, Align::Left, t.text);
+    p.c.text(glyph::NEXT, Font::icon(12.0), RIGHT - 6.0, y, Align::Center, t.muted);
+    let rows = [
+        (lang.captions, Flag::Captions, Action::Captions),
+        (lang.player, Flag::Player, Action::Player),
+        (lang.microphone_slider, Flag::Microphone, Action::Microphone),
+    ];
+    toggles(&mut p, s, 1, &rows);
+    p.hits
+}
+
+pub fn sliders_height() -> f32 {
+    rows_height(3)
+}
+
+/// How all sliders look and move.
+pub fn sliders_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
+    let (t, lang) = (sheet.theme, sheet.lang);
+    let mut p = Page::new(c, sheet);
+    p.header(lang.sliders);
+    let y = row_at(0).0;
+    p.c.text(lang.slider_color, BODY, MARGIN, y, Align::Left, t.text);
     let colors = [(lang.neutral, Action::Accent(false)), (lang.accent, Action::Accent(true))];
-    p.segments(row(6), colors, s.on(Flag::Accent));
-    name(p, 8, lang.wheel_step);
+    p.segments(y, colors, s.on(Flag::Accent));
+    toggles(&mut p, s, 1, &[(lang.fine, Flag::Fine, Action::Fine)]);
+    let y = row_at(2).0;
+    p.c.text(lang.wheel_step, BODY, MARGIN, y, Align::Left, t.text);
     let step = s.settings.step;
     let dim = |more: bool| if more { t.text } else { t.faint };
-    p.icon_button(glyph::MINUS, (RIGHT - 82.0, row(8)), Action::SmallerStep, dim(step > STEPS[0]));
-    p.c.text(&lang.percentage(step as f32), SMALL, RIGHT - 45.0, row(8), Align::Center, t.text);
-    p.icon_button(glyph::PLUS, (RIGHT - 8.0, row(8)), Action::LargerStep, dim(step < STEPS[STEPS.len() - 1]));
+    p.icon_button(glyph::MINUS, (RIGHT - 82.0, y), Action::SmallerStep, dim(step > STEPS[0]));
+    p.c.text(&lang.percentage(step as f32), SMALL, RIGHT - 45.0, y, Align::Center, t.text);
+    p.icon_button(glyph::PLUS, (RIGHT - 8.0, y), Action::LargerStep, dim(step < STEPS[STEPS.len() - 1]));
+    p.hits
+}
+
+/// `updates` is whether this exe can update itself.
+pub fn system_height(updates: bool) -> f32 {
+    rows_height(3 + updates as usize)
+}
+
+/// What opens the window, and how the program starts and updates.
+pub fn system_page(c: &mut Canvas, sheet: Sheet, s: &State) -> Vec<Hit> {
+    let lang = sheet.lang;
+    let mut p = Page::new(c, sheet);
+    p.header(lang.system);
+    let rows = [
+        (lang.keys, Flag::Keys, Action::Keys),
+        (lang.tray, Flag::Tray, Action::Tray),
+        (lang.autostart, Flag::Autostart, Action::Autostart),
+        (lang.auto_update, Flag::Update, Action::AutoUpdate),
+    ];
+    toggles(&mut p, s, 0, &rows[..3 + s.updates as usize]);
+    p.hits
 }
 
 // The page where the round buttons are chosen.
@@ -2282,7 +2351,12 @@ mod tests {
             check(lang.wheel_step, BODY, whole - 108.0);
             let colors = segment(&gfx, lang.neutral) + segment(&gfx, lang.accent);
             check(lang.slider_color, BODY, whole - colors - 14.0);
-            [lang.settings, lang.schedule, lang.brightness].iter().for_each(|text| check(text, TITLE, 200.0));
+            for (_, name, about, _) in sections(lang) {
+                check(name, TITLE, 200.0);
+                check(name, BODY, RIGHT - 18.0 - SECTION_TEXT);
+                check(about, CAPTION, RIGHT - 18.0 - SECTION_TEXT);
+            }
+            [lang.settings, lang.schedule, lang.buttons].iter().for_each(|text| check(text, TITLE, 200.0));
             let header = RIGHT - 28.0 - (MARGIN + 44.0) - gfx.width(lang.settings, TITLE);
             // A newer version takes more room than any mark.
             let longest = version(Some(&News::Available("10.10.10".into()))).0;

@@ -499,26 +499,26 @@ fn main() -> windows::core::Result<()> {
         let known = State { sound: &models.sound, pickers: [Picker::OPEN, Picker::CLOSED], ..s };
         all.push(("models".into(), draw(ui::sound_height(&known), none, &|c, sheet| ui::sound_page(c, sheet, &known))));
         all.push(("devices".into(), draw(ui::devices_height(&s), none, &|c, sheet| ui::devices_page(c, sheet, &s))));
-        all.push((
-            "settings".into(),
-            draw(ui::settings_height(true), none, &|c, sheet| ui::settings_page(c, sheet, &s)),
-        ));
+        all.push(("settings".into(), draw(ui::SETTINGS_HEIGHT, none, &|c, sheet| ui::settings_page(c, sheet, &s))));
         // A version that could not be installed, on a screen that is too low for the page.
         let newer = State { news: Some(&News::Available("99.0.0".into())), ..s };
-        all.push(("settings-low".into(), draw(420.0, none, &|c, sheet| ui::settings_page(c, sheet, &newer))));
+        all.push(("settings-low".into(), draw(300.0, none, &|c, sheet| ui::settings_page(c, sheet, &newer))));
         for (name, news) in
             [("looking", News::Looking), ("latest", News::Latest), ("silent", News::Failed), ("ready", News::Installed)]
         {
             let told = State { news: Some(&news), ..s };
-            let page = draw(ui::settings_height(true), none, &|c, sheet| ui::settings_page(c, sheet, &told));
+            let page = draw(ui::SETTINGS_HEIGHT, none, &|c, sheet| ui::settings_page(c, sheet, &told));
             all.push((format!("settings-{name}"), page));
         }
         // The mark on its way to the other option.
         let mut flags = whole.flags;
         flags[Flag::Accent.index()] = 0.5;
         let half = State { on: &flags, ..s };
-        let page = draw(ui::settings_height(true), none, &|c, sheet| ui::settings_page(c, sheet, &half));
-        all.push(("settings-half".into(), page));
+        let page = draw(ui::sliders_height(), none, &|c, sheet| ui::sliders_page(c, sheet, &half));
+        all.push(("sliders-half".into(), page));
+        all.push(("sliders".into(), draw(ui::sliders_height(), none, &|c, sheet| ui::sliders_page(c, sheet, &s))));
+        all.push(("window".into(), draw(ui::window_height(), none, &|c, sheet| ui::window_page(c, sheet, &s))));
+        all.push(("system".into(), draw(ui::system_height(true), none, &|c, sheet| ui::system_page(c, sheet, &s))));
         let height = ui::buttons_page_height(s.settings);
         let carried = State { carried: Some((Kind::Night, (190.0, 118.0))), ..s };
         all.push(("buttons".into(), draw(height, none, &|c, sheet| ui::buttons_page(c, sheet, &carried))));

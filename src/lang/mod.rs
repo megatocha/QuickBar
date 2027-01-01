@@ -135,6 +135,15 @@ texts! {
     /// The brightness stands on the taskbar in place of an icon of Windows.
     sun,
     settings,
+    /// The sections of the settings. Under each name stands what is inside, `_about`.
+    window,
+    window_about,
+    sliders,
+    sliders_about,
+    brightness_about,
+    typing_about,
+    system,
+    system_about,
     buttons,
     buttons_hint,
     buttons_more,

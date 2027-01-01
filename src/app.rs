@@ -129,6 +129,10 @@ enum Page {
     Sound,
     Devices,
     Settings,
+    /// The parts of the settings.
+    Window,
+    Sliders,
+    System,
     Buttons,
     Languages,
     Light,
@@ -149,6 +153,9 @@ impl Page {
             Self::Player => Action::OpenPlayer,
             Self::Sound => Action::OpenSound,
             Self::Devices => Action::OpenDevices,
+            Self::Window => Action::OpenWindow,
+            Self::Sliders => Action::OpenSliders,
+            Self::System => Action::OpenSystem,
             Self::Buttons => Action::OpenButtons,
             Self::Languages => Action::OpenLanguages,
             Self::Light => Action::OpenLight,
@@ -168,8 +175,8 @@ impl Page {
         match self {
             Self::Peek | Self::Glow | Self::Main => 0,
             Self::Player | Self::Sound | Self::Devices | Self::Settings => 1,
-            Self::Buttons | Self::Languages | Self::Light | Self::Typing => 2,
-            Self::Schedule => 3,
+            Self::Window | Self::Sliders | Self::System | Self::Languages | Self::Light | Self::Typing => 2,
+            Self::Buttons | Self::Schedule => 3,
         }
     }
 }
@@ -1000,7 +1007,10 @@ impl App {
             Page::Player => ui::player_page_height(&s),
             Page::Sound => ui::sound_height(&s),
             Page::Devices => ui::devices_height(&s),
-            Page::Settings => ui::settings_height(self.updater.is_some()),
+            Page::Settings => ui::SETTINGS_HEIGHT,
+            Page::Window => ui::window_height(),
+            Page::Sliders => ui::sliders_height(),
+            Page::System => ui::system_height(self.updater.is_some()),
             Page::Buttons => ui::buttons_page_height(s.settings),
             Page::Languages => ui::languages_height(),
             Page::Light => ui::light_height(&s),
@@ -1140,6 +1150,9 @@ impl App {
                 Page::Sound => ui::sound_page(c, sheet, &state),
                 Page::Devices => ui::devices_page(c, sheet, &state),
                 Page::Settings => ui::settings_page(c, sheet, &state),
+                Page::Window => ui::window_page(c, sheet, &state),
+                Page::Sliders => ui::sliders_page(c, sheet, &state),
+                Page::System => ui::system_page(c, sheet, &state),
                 Page::Buttons => ui::buttons_page(c, sheet, &state),
                 Page::Languages => ui::languages_page(c, sheet, &state),
                 Page::Light => ui::light_page(c, sheet, &state),
@@ -1330,6 +1343,9 @@ impl App {
             Action::OpenSound => self.turn_page(Page::Sound),
             Action::OpenDevices => self.turn_page(Page::Devices),
             Action::OpenSettings => self.turn_page(Page::Settings),
+            Action::OpenWindow => self.turn_page(Page::Window),
+            Action::OpenSliders => self.turn_page(Page::Sliders),
+            Action::OpenSystem => self.turn_page(Page::System),
             Action::OpenButtons => self.turn_page(Page::Buttons),
             Action::OpenLanguages => self.turn_page(Page::Languages),
             Action::OpenLight => self.turn_page(Page::Light),
@@ -1531,7 +1547,8 @@ impl App {
     /// Where the back button leads.
     fn parent(&self) -> Page {
         match self.page {
-            Page::Buttons | Page::Languages | Page::Typing => Page::Settings,
+            Page::Window | Page::Sliders | Page::System | Page::Languages | Page::Typing => Page::Settings,
+            Page::Buttons => Page::Window,
             Page::Schedule => Page::Light,
             Page::Light => self.light_from,
             _ => Page::Main,
