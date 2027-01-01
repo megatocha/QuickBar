@@ -2,6 +2,21 @@
 
 The text under a version becomes the description of its release. What came before 0.4.0 is on the [releases page](https://github.com/megatocha/QuickBar/releases).
 
+## 0.4.1
+
+The settings are split into sections, so there is no long list to look through.
+
+- **Window**: the round buttons and their names, the player, the slider of the microphone.
+- **Sliders**: their color, buttons − and +, the step of the wheel.
+- **Brightness** and **Keyboard language** are the same pages as before.
+- **System**: Win+A, the icons at the clock, start with Windows, updates.
+
+The language of QuickBar, its version and "Close QuickBar" stay on the first page of the settings.
+
+GitHub builds this version and the next ones from the code, and signs where the file came from. The README tells how to check it.
+
+The exe is not signed with a certificate, so Windows may warn at the first start.
+
 ## 0.4.0
 
 QuickBar now works on laptops the way it does on desktops, and shows the charge of the battery.
